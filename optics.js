@@ -5,10 +5,10 @@ function ellipse(ctx, x, y, rx, ry, angle = 0) {
   ctx.ellipse(x, y, rx, ry, angle, 0, TAU)
 }
 
-function aroundEdges(x, y, r, w, h, draw) {
+function aroundEdges(x, y, r, w, h, draw, enteringAxis) {
   draw(x, y)
-  const ox = x < r ? w : x > w - r ? -w : 0,
-    oy = y < r ? h : y > h - r ? -h : 0
+  const ox = enteringAxis === 'x' ? 0 : x < r ? w : x > w - r ? -w : 0,
+    oy = enteringAxis === 'y' ? 0 : y < r ? h : y > h - r ? -h : 0
   if (ox) draw(x + ox, y)
   if (oy) draw(x, y + oy)
   if (ox && oy) draw(x + ox, y + oy)
@@ -562,7 +562,8 @@ function appendages(ctx, c, x, y, pond) {
 
 const grainPatterns = new WeakMap()
 function grainsFor(c) {
-  let groups = grainPatterns.get(c)
+  const source = c.source || c
+  let groups = grainPatterns.get(source)
   if (groups) return groups
   groups = [[], []]
   const rng = randomStream(c.pattern),
@@ -574,7 +575,7 @@ function grainsFor(c) {
     const grain = { i, t: axial - i, v, r: 0.2 + rng() ** 2 * 1.12, angle: rng() * 3 }
     groups[Math.abs(v) < 0.43 && rng() > 0.43 ? 1 : 0].push(grain)
   }
-  grainPatterns.set(c, groups)
+  grainPatterns.set(source, groups)
   return groups
 }
 
@@ -584,24 +585,48 @@ function drawTissue2D(ctx, c, x, y) {
   ctx.translate(x, y)
   ctx.rotate(c.angle)
   const hull = new Path2D()
-  for (let i = 1; i < c.nodeCount; i++) {
-    const b = c.nodes[i],
-      a = c.nodes[b.parent],
-      dx = b.x - a.x,
-      dy = b.y - a.y,
-      d = Math.hypot(dx, dy) || 1,
-      nx = -dy / d,
-      ny = dx / d
-    for (const n of [a, b]) {
-      hull.moveTo(n.x + n.r, n.y)
-      hull.arc(n.x, n.y, n.r, 0, TAU)
+  let perimeter
+  if (c.membrane) {
+    perimeter = c.membrane.sectors.map((s, i) => {
+      const n = c.nodes[i + 1]
+      return { x: n.x + s.dx * n.r, y: n.y + s.dy * n.r }
+    })
+    const count = perimeter.length
+    hull.moveTo(perimeter[0].x, perimeter[0].y)
+    for (let i = 0; i < count; i++) {
+      const a = perimeter[(i + count - 1) % count],
+        b = perimeter[i],
+        c = perimeter[(i + 1) % count],
+        d = perimeter[(i + 2) % count]
+      hull.bezierCurveTo(
+        b.x + (c.x - a.x) / 6,
+        b.y + (c.y - a.y) / 6,
+        c.x - (d.x - b.x) / 6,
+        c.y - (d.y - b.y) / 6,
+        c.x,
+        c.y,
+      )
     }
-    hull.moveTo(a.x - nx * a.r, a.y - ny * a.r)
-    hull.lineTo(b.x - nx * b.r, b.y - ny * b.r)
-    hull.lineTo(b.x + nx * b.r, b.y + ny * b.r)
-    hull.lineTo(a.x + nx * a.r, a.y + ny * a.r)
     hull.closePath()
-  }
+  } else
+    for (let i = 1; i < c.nodeCount; i++) {
+      const b = c.nodes[i],
+        a = c.nodes[b.parent],
+        dx = b.x - a.x,
+        dy = b.y - a.y,
+        d = Math.hypot(dx, dy) || 1,
+        nx = -dy / d,
+        ny = dx / d
+      for (const n of [a, b]) {
+        hull.moveTo(n.x + n.r, n.y)
+        hull.arc(n.x, n.y, n.r, 0, TAU)
+      }
+      hull.moveTo(a.x - nx * a.r, a.y - ny * a.r)
+      hull.lineTo(b.x - nx * b.r, b.y - ny * b.r)
+      hull.lineTo(b.x + nx * b.r, b.y + ny * b.r)
+      hull.lineTo(a.x + nx * a.r, a.y + ny * a.r)
+      hull.closePath()
+    }
   ctx.save()
   ctx.clip(hull)
   const tone = ctx.createLinearGradient(0, -c.width * 0.53, 0, c.width * 0.56)
@@ -615,6 +640,16 @@ function drawTissue2D(ctx, c, x, y) {
   for (let k = 0; k < groups.length; k++) {
     ctx.beginPath()
     for (const p of groups[k]) {
+      if (perimeter) {
+        const pos = ((p.i + p.t) / (SPINE - 1)) * perimeter.length,
+          i = Math.floor(pos),
+          f = pos - i
+        const a = perimeter[i],
+          b = perimeter[(i + 1) % perimeter.length],
+          r = Math.sqrt((p.v / 0.95 + 1) * 0.5)
+        ellipse(ctx, (a.x + (b.x - a.x) * f) * r, (a.y + (b.y - a.y) * f) * r, p.r * 1.25, p.r * 0.8, p.angle)
+        continue
+      }
       const a = c.nodes[p.i],
         b = c.nodes[p.i + 1],
         width = a.r + (b.r - a.r) * p.t
@@ -634,6 +669,16 @@ function drawTissue2D(ctx, c, x, y) {
       : 'rgba(117,116,96,.33)'
     ctx.fill()
   }
+  if (c.membrane)
+    for (const g of c.membrane.grains) {
+      ctx.beginPath()
+      ellipse(ctx, g.x, g.y, g.radius * 1.06, g.radius * 0.94)
+      ctx.fillStyle = g.tint < -0.28 ? 'rgba(219,224,207,.50)' : 'rgba(114,108,64,.64)'
+      ctx.fill()
+      ctx.lineWidth = 0.45
+      ctx.strokeStyle = 'rgba(78,83,65,.44)'
+      ctx.stroke()
+    }
   if (c.plan.bear) {
     const mouth = c.nodes[0],
       bulb = c.nodes[2]
@@ -654,7 +699,8 @@ function drawTissue2D(ctx, c, x, y) {
 
 const looseArtwork = new WeakMap()
 function drawLooseBed(ctx, b, x, y) {
-  let cached = looseArtwork.get(b)
+  const source = b.source || b
+  let cached = looseArtwork.get(source)
   if (!cached) {
     const half = Math.max(34, b.extent * 0.96 + 7),
       ratio = 2.5
@@ -664,7 +710,7 @@ function drawLooseBed(ctx, b, x, y) {
     local.setTransform(ratio, 0, 0, ratio, half * ratio, half * ratio)
     drawBed(local, { ...b, angle: 0 }, 0, 0)
     cached = { canvas, half, size: canvas.width / ratio }
-    looseArtwork.set(b, cached)
+    looseArtwork.set(source, cached)
   }
   ctx.save()
   ctx.translate(x, y)
@@ -673,12 +719,7 @@ function drawLooseBed(ctx, b, x, y) {
   ctx.restore()
 }
 
-function drawSlide(ctx, pond, gpu) {
-  const w = pond.width,
-    h = pond.height
-  ctx.clearRect(0, 0, w, h)
-  for (const b of pond.beds)
-    if (b.loose) aroundEdges(b.x, b.y, b.extent + 10, w, h, (x, y) => drawLooseBed(ctx, b, x, y))
+function drawSuspension2D(ctx, pond) {
   if (pond.microbes)
     for (let plane = 0; plane < 3; plane++) {
       ctx.beginPath()
@@ -731,11 +772,20 @@ function drawSlide(ctx, pond, gpu) {
     ctx.lineWidth = 0.43
     ctx.stroke()
   }
+}
+
+function drawSlide(ctx, pond, gpu) {
+  const w = pond.width,
+    h = pond.height
+  ctx.clearRect(0, 0, w, h)
+  for (const b of pond.beds)
+    if (b.loose) aroundEdges(b.x, b.y, b.extent + 10, w, h, (x, y) => drawLooseBed(ctx, b, x, y))
+  if (!gpu) drawSuspension2D(ctx, pond)
   if (!gpu)
     for (const c of pond.remnants) {
       ctx.save()
       ctx.globalAlpha = c.fade
-      aroundEdges(c.x, c.y, c.bound + 3, w, h, (x, y) => drawTissue2D(ctx, c, x, y))
+      aroundEdges(c.x, c.y, c.bound + 3, w, h, (x, y) => drawTissue2D(ctx, c, x, y), c.entry?.axis)
       ctx.restore()
     }
   for (const c of pond.cells)
@@ -749,5 +799,6 @@ function drawSlide(ctx, pond, gpu) {
         appendages(ctx, c, x, y, pond)
         if (!gpu) drawTissue2D(ctx, c, x, y)
       },
+      c.entry?.axis,
     )
 }

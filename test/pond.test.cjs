@@ -5,7 +5,7 @@ const { resolve } = require('node:path')
 const { compileFunction } = require('node:vm')
 
 // Load the same buildless scripts used by the offline page.
-const source = ['mechanics', 'microbes', 'water']
+const source = ['mechanics', 'microbes', 'water', 'frames', 'optics']
   .map((name) => readFileSync(resolve(__dirname, '..', name + '.js'), 'utf8'))
   .join('\n')
 const {
@@ -23,9 +23,12 @@ const {
   mouthSide,
   forms,
   SPINE,
+  SlideFrames,
+  aroundEdges,
+  sharesBoundary,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,aroundEdges,sharesBoundary}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -183,7 +186,7 @@ test('patch samples can omit, repeat or cluster each plant form', () => {
   let repeats = 0,
     bare = 0
   for (let seed = 0; seed < 120; seed++) {
-    const p = new Pond(1000, 560, seed, { phone: true })
+    const p = new Pond(1000, 560, seed)
     const plants = p.beds.filter((b) => kinds.includes(b.kind)).map((b) => b.kind)
     for (const k of new Set(plants)) presence.set(k, presence.get(k) + 1)
     if (new Set(plants).size < plants.length) repeats++
@@ -196,22 +199,42 @@ test('patch samples can omit, repeat or cluster each plant form', () => {
   assert.deepEqual([...loose].sort(), [0, 1, 2])
 })
 
-test('the phone keeps the large-scale fluid and food supply without tracking bacteria or dissolved nutrients', () => {
-  const p = new Pond(500, 1120, 61, { phone: true })
-  assert.equal(p.microbes, null)
-  assert(p.food.length > 0)
+test('the zoomed phone field retains microscopic detail at the same population density', () => {
+  const mobileArea = 560000 / (1.25 * 1.25),
+    w = Math.sqrt((mobileArea * 402) / 676)
+  const p = new Pond(w, mobileArea / w, 61),
+    desktop = new Pond(1000, 560, 61)
+  assert.equal(p.microbes.agents.length, Math.round(desktop.microbes.agents.length / 1.25 ** 2))
+  assert.equal(p.microbes.capacity, Math.round(desktop.microbes.capacity / 1.25 ** 2))
+  assert.equal(p.silt.length, Math.round(desktop.silt.length / 1.25 ** 2))
   const first = p.cells[0],
     x = first.x,
     y = first.y
   for (let i = 0; i < 60; i++) p.step(1 / 30)
   assert(Math.hypot(first.x - x, first.y - y) > 0.01)
-  p.resize(1120, 500)
+  p.resize(p.height, p.width)
   p.step(1 / 30)
   assert(p.cells.every((c) => Number.isFinite(c.x + c.y)))
 })
 
+test('a bacteria lookup includes wrapped neighbours once and discards old positions', () => {
+  const p = new Pond(500, 800, 194),
+    m = p.microbes
+  const a = m.found(p, 1, 18),
+    b = m.found(p, 499, 17),
+    c = m.found(p, 262, 403)
+  m.agents = [a, b, c]
+  const local = m.nearby(0, 18, 15).slice()
+  assert(local.includes(a) && local.includes(b) && !local.includes(c))
+  const all = m.nearby(40, 14, 1600)
+  assert.equal(new Set(all).size, 3)
+  assert.equal(all.length, 3)
+  m.agents = [c]
+  assert.equal(m.nearby(0, 18, 15).length, 0)
+})
+
 test('a rare arrival and the guaranteed sighting use one water bear with four identical pairs', () => {
-  const p = new Pond(1000, 560, 42, { phone: true, tardigrade: true }),
+  const p = new Pond(1000, 560, 42, { tardigrade: true }),
     c = p.cells.find((c) => c.plan.bear)
   assert(c)
   assert.equal(c.feet.length, 8)
@@ -240,7 +263,7 @@ test('a rare arrival and the guaranteed sighting use one water bear with four id
   let starts = 0,
     example
   for (let seed = 0; seed < 420; seed++) {
-    const drop = new Pond(1000, 560, seed, { phone: true })
+    const drop = new Pond(1000, 560, seed)
     if (drop.cells.some((c) => c.plan.bear)) starts++
     else example = drop
   }
@@ -251,7 +274,7 @@ test('a rare arrival and the guaranteed sighting use one water bear with four id
 })
 
 test('water bears make forward progress and their stance claws support their weight', () => {
-  const p = new Pond(1000, 560, 31, { phone: true, tardigrade: true }),
+  const p = new Pond(1000, 560, 31, { tardigrade: true }),
     c = p.cells.find((c) => c.plan.bear)
   p.cells = [c]
   p.food = []
@@ -285,8 +308,8 @@ test('water bears make forward progress and their stance claws support their wei
 })
 
 test('free-running predators sustain real trunk meals on desktop and phone', () => {
-  for (const phone of [true, false]) {
-    const p = new Pond(1000, 560, 42, { phone }),
+  for (const [width, height] of [[1000, 560], [468, 766]]) {
+    const p = new Pond(width, height, 42),
       watched = new Set()
     let witnessedGain = false,
       witnessedRupture = false
@@ -301,8 +324,8 @@ test('free-running predators sustain real trunk meals on desktop and phone', () 
 })
 
 test('resting stages can replenish a depleted field or be eaten before hatching', () => {
-  for (const phone of [true, false]) {
-    const p = new Pond(900, 620, 38, { phone })
+  for (const [width, height] of [[900, 620], [468, 766]]) {
+    const p = new Pond(width, height, 38)
     p.cells = []
     p.food = []
     p.receiveRestingStage()
@@ -325,7 +348,7 @@ test('resting stages can replenish a depleted field or be eaten before hatching'
 })
 
 test('a tardigrade follows a shifting prey surface and remembers a genuine escape', () => {
-  const p = new Pond(1000, 560, 21, { phone: true })
+  const p = new Pond(1000, 560, 21)
   const a = specimen(p, 'tardigrade', Math.PI / 2, 801),
     b = specimen(p, 'ciliate', 0, 802)
   const from = attach(a, 1, 0, 0, 1),
@@ -359,7 +382,7 @@ test('a tardigrade follows a shifting prey surface and remembers a genuine escap
 })
 
 test('a searching water bear has a fasting reserve and actively feeds in an unchoreographed drop', () => {
-  const isolated = new Pond(900, 620, 318, { phone: true, tardigrade: true })
+  const isolated = new Pond(900, 620, 318, { tardigrade: true })
   const bear = isolated.cells.find((c) => c.plan.bear)
   isolated.cells = [bear]
   isolated.food = []
@@ -373,7 +396,7 @@ test('a searching water bear has a fasting reserve and actively feeds in an unch
   const loss = (initial - bear.energy) / bear.reserve
   assert(loss > 0.04 && loss < 0.23, 'bounded, nonzero five-minute fasting cost')
   assert(bear.health > 0.99 && bear.mode === 'foraging')
-  const p = new Pond(1000, 560, 318, { phone: true, tardigrade: true }),
+  const p = new Pond(1000, 560, 318, { tardigrade: true }),
     watch = p.cells.find((c) => c.plan.bear)
   let intake = 0
   for (let i = 0; i < 7200 && intake < 0.1; i++) {
@@ -465,4 +488,186 @@ test('a sealed, slowly draining prey cell outlasts the decay time of an abandone
   b.grip = null
   for (let i = 0; i < 183; i++) p.move(b, 1 / 30)
   assert.equal(b.health, 0)
+})
+
+test('an exhausted reserve never removes healthy tissue, including microscopic cells', () => {
+  const p = new Pond(1000, 560, 53)
+  p.food = []
+  p.beds = []
+  p.microbes.agents = []
+  for (const kind of [...forms, 'tardigrade']) {
+    const c = specimen(p, kind, 0, 71)
+    p.cells = [c]
+    c.genes.light = 0
+    c.energy = 0
+    const before = Array.from(c.tissue),
+      health = c.health
+    for (let i = 0; i < 180; i++) {
+      p.time += 1 / 30
+      p.move(c, 1 / 30)
+    }
+    assert.equal(c.energy, 0, kind)
+    assert.equal(c.health, health, kind)
+    assert.deepEqual(Array.from(c.tissue), before)
+  }
+  const tiny = p.microbes.found(p, 10, 10)
+  tiny.value = tiny.base * 0.55
+  const reserve = tiny.value
+  p.microbes.agents = [tiny]
+  p.microbes.solute.fill(0)
+  for (let i = 0; i < 450; i++) p.microbes.step(p, 1 / 30)
+  assert.equal(tiny.value, reserve)
+  assert.equal(p.microbes.agents[0], tiny)
+  tiny.value = 0
+  p.microbes.step(p, 1 / 30)
+  assert.equal(p.microbes.agents.length, 0)
+})
+
+test('immigrating bears walk in progressively, with no opposite-edge copy or contact', () => {
+  const checked = new Set()
+  for (let seed = 0; seed < 60 && checked.size < 4; seed++) {
+    const p = new Pond(450, 800, seed)
+    p.cells = []
+    p.food = []
+    p.nextBear = 0
+    p.step(1 / 30)
+    const c = p.cells.find((x) => x.plan.bear),
+      entry = c.entry,
+      key = entry.axis + entry.sign
+    if (checked.has(key)) continue
+    checked.add(key)
+    const span = entry.axis === 'x' ? p.width : p.height,
+      axis = entry.axis
+    const depth = () => (entry.sign > 0 ? c[axis] : span - c[axis])
+    assert(depth() < -c.bound)
+    const opposite = { x: c.x, y: c.y }
+    opposite[axis] += span * entry.sign
+    assert(!sharesBoundary(c, opposite, p))
+    let partial = false
+    for (let i = 0; i < 2200 && c.entry; i++) {
+      aroundEdges(
+        c.x,
+        c.y,
+        c.bound + 4,
+        p.width,
+        p.height,
+        (x, y) => {
+          assert.equal(axis === 'x' ? x : y, c[axis])
+        },
+        c.entry.axis,
+      )
+      const previous = c[axis]
+      p.time += 1 / 30
+      p.move(c, 1 / 30)
+      p.fluid.step(1 / 30)
+      assert(Math.abs(c[axis] - previous) < 3)
+      if (depth() > -c.bound && depth() < c.bound) partial = true
+    }
+    assert(partial && !c.entry)
+    assert(depth() > c.bound)
+  }
+  assert.equal(checked.size, 4)
+})
+
+test('amoebae stream continuously toward off-axis cues with simultaneous local advance and recession', () => {
+  for (const angle of [0.37, 1.43, 2.66, -0.93, -2.48]) {
+    const p = new Pond(1000, 560, 88),
+      a = specimen(p, 'amoeba', 0, 71)
+    p.cells = [a]
+    p.food = []
+    p.microbes.agents = []
+    a.senseIn = 1e6
+    a.mode = 'grazing'
+    const dx = Math.cos(angle),
+      dy = Math.sin(angle),
+      x = a.x,
+      y = a.y
+    let advancingWindows = 0,
+      both = 0,
+      tracerTravel = 0,
+      previous = 0
+    for (let tick = 0; tick < 450; tick++) {
+      a.target = { x: a.x + 100 * dx, y: a.y + 100 * dy, value: 1 }
+      const grain = a.membrane.grains[0],
+        u = grain.u,
+        v = grain.v
+      p.time += 1 / 30
+      p.move(a, 1 / 30)
+      p.fluid.step(1 / 30)
+      const ring = a.membrane.sectors,
+        flux = ring.map((s) => s.flux)
+      if (Math.min(...flux) < -a.length * 0.03 && Math.max(...flux) > a.length * 0.03) both++
+      const area = ring.reduce((sum, s, i) => sum + s.radius * ring[(i + 1) % ring.length].radius, 0)
+      assert(Math.abs(area / a.membrane.area - 1) < 1e-6)
+      tracerTravel += Math.hypot(grain.u - u, grain.v - v)
+      assert(a.membrane.grains.every((g) => Math.hypot(g.u, g.v) <= 0.966))
+      if (tick % 15 === 14) {
+        const distance = (a.x - x) * dx + (a.y - y) * dy
+        if (distance - previous > a.length * 0.006) advancingWindows++
+        previous = distance
+      }
+    }
+    assert(advancingWindows >= 24, 'continued progress across consecutive half-second windows')
+    assert(both > 400 && tracerTravel > 0.15)
+    assert(previous > a.length * 0.55)
+  }
+})
+
+test('free amoebae capture living prey with their deforming surface', () => {
+  let engulfed = false
+  for (const [width, height, seed] of [[1000, 560, 42], [468, 766, 318]]) {
+    const p = new Pond(width, height, seed),
+      grapple = p.grapple.bind(p)
+    let extracted = 0
+    p.grapple = (link, dt) => {
+      const before = link.intake,
+        energy = link.hunter.energy,
+        held = grapple(link, dt)
+      if (link.hunter.membrane && link.feedingContact && link.hunter.energy > energy) {
+        if (link.hunter.gulp?.time === p.time && link.prey.health === 0) engulfed = true
+        else extracted += link.intake - before
+      }
+      return held
+    }
+    for (let i = 0; i < 7200 && !(engulfed && extracted > 0.1); i++) p.step(1 / 30)
+    assert(extracted > 0.1, 'actual prey tissue feeds an amoeba in each field')
+  }
+  assert(engulfed, 'a mouth-sized prey cell is engulfed whole')
+})
+
+test('display interpolation preserves the solver, blends joints, and respects real and periodic edges', () => {
+  const p = new Pond(500, 900, 21, { tardigrade: true }),
+    frames = new SlideFrames(),
+    c = p.cells[0]
+  c.x = 499
+  c.y = 30
+  c.angle = 3.13
+  updateHull(c)
+  const n = c.nodes[1],
+    x = n.x
+  const b = p.addWaterBear('edge')
+  b.entry = { axis: 'x', sign: 1, heading: 0 }
+  b.x = -10
+  const grain = p.food[0]
+  grain.y = 899
+  frames.capture(p)
+  c.x = 1
+  c.y = 34
+  c.angle = -3.13
+  n.x += 2
+  b.x = -8
+  grain.y = 1
+  p.time += 1 / 30
+  const rendered = frames.sample(p, 0.5),
+    v = rendered.cells[0]
+  assert.equal(v.x, 0)
+  assert.equal(v.y, 32)
+  assert(Math.abs(Math.abs(v.angle) - Math.PI) < 1e-8)
+  assert(Math.abs(v.nodes[1].x - (x + 1)) < 1e-5)
+  assert.equal(rendered.cells.at(-1).x, -9)
+  assert.equal(rendered.food[0].y, 0)
+  assert.equal(c.x, 1)
+  assert.equal(n.x, x + 2)
+  assert.equal(v.source, c)
+  assert.equal(frames.sample(p, 1), p)
 })

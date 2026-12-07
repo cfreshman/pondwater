@@ -1,0 +1,190 @@
+'use strict'
+
+function opticalProgram(gl, vertex, fragment) {
+  const program = gl.createProgram()
+  try {
+    for (const [kind, source] of [
+      [gl.VERTEX_SHADER, vertex],
+      [gl.FRAGMENT_SHADER, fragment],
+    ]) {
+      const shader = gl.createShader(kind)
+      gl.shaderSource(shader, source)
+      gl.compileShader(shader)
+      gl.attachShader(program, shader)
+      gl.deleteShader(shader)
+    }
+    gl.linkProgram(program)
+    // Check at link time: permit the driver to compile the two stages together.
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      const diagnostics = gl
+        .getAttachedShaders(program)
+        .map((s) => gl.getShaderInfoLog(s))
+        .join('\n')
+      throw new Error([gl.getProgramInfoLog(program), diagnostics].join('\n'))
+    }
+    return program
+  } catch (error) {
+    gl.deleteProgram(program)
+    throw error
+  }
+}
+
+const grainVertex = `#version 300 es
+in vec2 corner;
+in vec4 ellipse;
+in vec2 angleAndStroke;
+in vec4 fillColor, rimColor;
+uniform vec2 viewSize;
+uniform float worldPixel;
+out vec2 local;
+flat out vec2 radius;
+flat out float stroke;
+flat out vec4 fill, rim;
+void main(){
+  radius=ellipse.zw;
+  stroke=angleAndStroke.y;
+  local=(corner*2.-1.)*(radius+stroke*.5+worldPixel*1.4);
+  float c=cos(angleAndStroke.x),s=sin(angleAndStroke.x);
+  vec2 world=ellipse.xy+mat2(c,s,-s,c)*local;
+  gl_Position=vec4(world/viewSize*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
+  fill=fillColor;rim=rimColor;
+}`
+const grainFragment = `#version 300 es
+precision highp float;
+in vec2 local;
+flat in vec2 radius;
+flat in float stroke;
+flat in vec4 fill,rim;
+out vec4 pixel;
+void main(){
+  vec2 q=local/radius;
+  float k=length(q);
+  float d=k<.0001?-min(radius.x,radius.y):(k-1.)*k/max(.00001,length(q/radius));
+  float aa=max(.0001,fwidth(d));
+  float interior=clamp(.5-d/aa,0.,1.)*fill.a;
+  float line=(clamp(.5-(d-stroke*.5)/aa,0.,1.)-clamp(.5-(d+stroke*.5)/aa,0.,1.))*rim.a;
+  float alpha=line+interior*(1.-line);
+  pixel=vec4((rim.rgb*line+fill.rgb*interior*(1.-line))/max(.00001,alpha),alpha);
+}`
+
+// One instanced draw for all grains, silt, cysts and resolved bacteria.
+// Geometry stays procedural at the device resolution, including the glass rim.
+class ParticleLayer {
+  constructor(gl, corners) {
+    this.gl = gl
+    this.program = opticalProgram(gl, grainVertex, grainFragment)
+    this.vao = gl.createVertexArray()
+    gl.bindVertexArray(this.vao)
+    gl.bindBuffer(gl.ARRAY_BUFFER, corners)
+    const slot = (name) => gl.getAttribLocation(this.program, name)
+    const corner = slot('corner')
+    gl.enableVertexAttribArray(corner)
+    gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0)
+    this.buffer = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
+    for (const [name, length, type, normalized, byteOffset] of [
+      ['ellipse', 4, gl.FLOAT, false, 0],
+      ['angleAndStroke', 2, gl.FLOAT, false, 16],
+      ['fillColor', 4, gl.UNSIGNED_BYTE, true, 24],
+      ['rimColor', 4, gl.UNSIGNED_BYTE, true, 28],
+    ]) {
+      const loc = slot(name)
+      gl.enableVertexAttribArray(loc)
+      gl.vertexAttribPointer(loc, length, type, normalized, 32, byteOffset)
+      gl.vertexAttribDivisor(loc, 1)
+    }
+    this.size = gl.getUniformLocation(this.program, 'viewSize')
+    this.pixel = gl.getUniformLocation(this.program, 'worldPixel')
+    this.capacity = 0
+    gl.bindVertexArray(null)
+  }
+
+  add(x, y, rx, ry, angle, width, fill, alpha, rim, rimAlpha) {
+    const i = this.count++ * 8,
+      f = this.floats,
+      b = this.bytes
+    f[i] = x
+    f[i + 1] = y
+    f[i + 2] = rx
+    f[i + 3] = ry
+    f[i + 4] = angle
+    f[i + 5] = width
+    const j = i * 4 + 24
+    b[j] = fill >> 16
+    b[j + 1] = fill >> 8
+    b[j + 2] = fill
+    b[j + 3] = Math.round(alpha * 255)
+    b[j + 4] = rim >> 16
+    b[j + 5] = rim >> 8
+    b[j + 6] = rim
+    b[j + 7] = Math.round(rimAlpha * 255)
+  }
+
+  draw(pond) {
+    const gl = this.gl,
+      needed = (pond.microbes?.agents.length || 0) + pond.silt.length + pond.food.length * 2
+    if (!needed) return
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
+    if (needed > this.capacity) {
+      this.capacity = 2 ** Math.ceil(Math.log2(Math.max(64, needed)))
+      this.bytes = new Uint8Array(this.capacity * 32)
+      this.floats = new Float32Array(this.bytes.buffer)
+      gl.bufferData(gl.ARRAY_BUFFER, this.bytes.byteLength, gl.DYNAMIC_DRAW)
+    }
+    this.count = 0
+    if (pond.microbes) {
+      for (const b of pond.microbes.agents) {
+        if (b.value <= 0.012) continue
+        const r = Math.sqrt(b.value) * 0.65,
+          plane = Math.min(2, Math.floor(b.depth * 3))
+        const fill = plane === 0 ? 0x6f725d : plane === 1 ? 0x595e48 : 0x464f41
+        this.add(
+          b.x,
+          b.y,
+          r * b.aspect,
+          r,
+          b.angle,
+          0.32,
+          fill,
+          plane === 0 ? 0.22 : plane === 1 ? 0.37 : 0.5,
+          0xebeddb,
+          0.56,
+        )
+      }
+    }
+    for (const f of pond.silt) {
+      this.add(
+        f.x,
+        f.y,
+        f.r * (1.2 + 0.7 * f.depth),
+        f.r * 0.72,
+        f.angle,
+        f.r > 0.9 ? 0.52 : 0,
+        0x585b4a,
+        0.11 + f.depth * 0.37,
+        0xf0edd9,
+        0.6,
+      )
+    }
+    for (const f of pond.food) {
+      if (f.resting) {
+        const s = 1.1 + Math.sqrt(f.value) * 0.65
+        this.add(f.x, f.y, s * 1.16, s * 0.87, f.angle, 0.58, 0xa59970, 0.18, 0x656b52, 0.55)
+        this.add(f.x, f.y, s * 0.71, s * 0.42, f.angle + 0.22, 0, 0x717d50, 0.44, 0, 0)
+      } else {
+        const s = 0.5 + Math.sqrt(f.value) * 0.64
+        const color = f.detritus ? 0x785c35 : (Math.round(105 + 35 * f.chemistry) << 16) | 0x7c42
+        this.add(f.x, f.y, s * 1.18, s * 0.69, f.angle, 0.43, color, f.detritus ? 0.73 : 0.7, 0xdbe2be, 0.72)
+      }
+    }
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.bytes, 0, this.count * 32)
+    gl.useProgram(this.program)
+    gl.bindVertexArray(this.vao)
+    gl.uniform2f(this.size, pond.width, pond.height)
+    gl.uniform1f(
+      this.pixel,
+      Math.max(pond.width / gl.drawingBufferWidth, pond.height / gl.drawingBufferHeight),
+    )
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count)
+  }
+}

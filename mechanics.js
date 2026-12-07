@@ -169,7 +169,10 @@ function bodyPlan(g) {
 }
 
 const SPINE = 11
-const MAX_NODES = SPINE + 8 * 3
+const BEAR_NODES = SPINE + 8 * 3
+const MEMBRANE_SAMPLES = 48
+const CYTOPLASM_GRAINS = 32
+const MAX_NODES = Math.max(BEAR_NODES, MEMBRANE_SAMPLES + 1)
 function joint() {
   return { x: 0, y: 0, z: 0, r: 0, parent: -1, vx: 0, vy: 0, vz: 0 }
 }
@@ -227,22 +230,286 @@ function placeBearFeet(c, dt) {
       leg.anchorY = null
     }
   }
-  c.nodeCount = MAX_NODES
+  c.nodeCount = BEAR_NODES
+}
+
+// These samples discretize a continuous perimeter. Extensions have a free
+// angular centre and width; no perimeter sample is an arm or a mouth.
+// A reduced pressure-flow model of A. proteus. Local cortical compliance
+// varies around the perimeter; contraction and outward flow can coexist.
+// Reference: Taniguchi et al., Biology Open (2023), doi:10.1242/bio.059671.
+function amoebaMembrane(pattern) {
+  const random = randomStream(pattern)
+  const phases = Array.from({ length: 5 }, () => random() * TAU)
+  const sectors = Array.from({ length: MEMBRANE_SAMPLES }, (_, i) => {
+    const angle = (i * TAU) / MEMBRANE_SAMPLES
+    const rest =
+      1 +
+      0.08 * Math.sin(2 * angle + phases[0]) +
+      0.055 * Math.cos(3 * angle + phases[1]) +
+      0.034 * Math.sin(5 * angle + phases[2])
+    const stiffness = 0.91 + 0.24 * Math.sin(2 * angle + phases[3]) + 0.14 * Math.cos(3 * angle + phases[4])
+    const shear = 0.11 * Math.sin(angle + phases[4]) + 0.09 * Math.cos(3 * angle + phases[1])
+    return {
+      dx: Math.cos(angle),
+      dy: Math.sin(angle),
+      rest,
+      radius: rest,
+      next: rest,
+      stiffness,
+      shear,
+      surface: joint(),
+      cue: 0,
+      softness: 0,
+      nextSoft: 0,
+      activity: 0.18,
+      adaptation: 0.18,
+      adhesion: 0.4,
+      flux: 0,
+    }
+  })
+  const area = sectors.reduce((sum, s, i) => sum + s.rest * sectors[(i + 1) % sectors.length].rest, 0)
+  const grains = Array.from({ length: CYTOPLASM_GRAINS }, () => {
+    const angle = random() * TAU,
+      r = Math.sqrt(random()) * 0.91
+    return {
+      u: Math.cos(angle) * r,
+      v: Math.sin(angle) * r,
+      x: 0,
+      y: 0,
+      radius: 0,
+      size: 0.02 + 0.081 * random() ** 2.4,
+      tint: random() * 2 - 1,
+    }
+  })
+  const membrane = {
+    sectors,
+    area,
+    random,
+    grains,
+    flow: new Float64Array(6),
+    streamX: 0,
+    streamY: 0,
+    aimX: 0,
+    aimY: 0,
+  }
+  const initial = 2 + Math.floor(random() * 4)
+  for (let i = 0; i < initial; i++) softenCortex(membrane)
+  // The sampled cell already has irregular contours when it enters the field.
+  for (const s of sectors) {
+    s.radius += 0.62 * s.softness
+    s.activity += s.softness * 0.52
+  }
+  return membrane
+}
+
+function softenCortex(m) {
+  const r = m.random,
+    angle = r() * TAU
+  let x = Math.cos(angle),
+    y = Math.sin(angle)
+  if (r() < 0.58) {
+    // An active region can broaden or bifurcate; weak spots can also form
+    // elsewhere. These are transient pressure variations, not body parts.
+    const total = m.sectors.reduce((sum, s) => sum + s.activity * s.activity, 0)
+    let pick = r() * total
+    for (const s of m.sectors) {
+      pick -= s.activity * s.activity
+      if (pick <= 0) {
+        const drift = (r() < 0.5 ? -1 : 1) * (0.24 + r() * 0.76),
+          co = Math.cos(drift),
+          si = Math.sin(drift)
+        x = s.dx * co - s.dy * si
+        y = s.dx * si + s.dy * co
+        break
+      }
+    }
+  }
+  const left = 125 + 720 * r() ** 1.35,
+    right = 125 + 720 * r() ** 1.35,
+    amplitude = 0.68 + 1.08 * r()
+  for (const s of m.sectors) {
+    const difference = 1 - (x * s.dx + y * s.dy)
+    const width = x * s.dy - y * s.dx > 0 ? left : right
+    s.softness = Math.min(2.3, s.softness + amplitude * Math.exp(-width * difference * difference))
+  }
+}
+
+// Nearby sources stimulate the actual arc facing each one. Several sides
+// can protrude at once; the strongest feeding direction supplies traction.
+function stimulateMembrane(c, dx, dy, distance, strength) {
+  if (distance < 0.001 || distance > c.length * 1.5 || strength <= 0.045) return
+  const x = (dx * c.cos + dy * c.sin) / distance,
+    y = (dy * c.cos - dx * c.sin) / distance
+  const signal = Math.min(1, strength) * (1 - distance / (c.length * 1.65))
+  for (const s of c.membrane.sectors) {
+    const facing = (s.dx * x + s.dy * y - 0.72) / 0.28
+    if (facing > 0) s.cue = Math.max(s.cue, signal * facing * facing)
+  }
+}
+
+function streamCytoplasm(c, dt, R) {
+  const m = c.membrane,
+    ring = m.sectors,
+    n = ring.length,
+    flow = m.flow
+  for (const g of m.grains) {
+    // Harmonic flow into the locally expanding sectors. A stream function
+    // that vanishes at the boundary turns the current along the cortex.
+    let re = 1,
+      im = 0,
+      vx = 0,
+      vy = 0,
+      psi = 0
+    for (let k = 0; k < 3; k++) {
+      const a = flow[2 * k],
+        b = flow[2 * k + 1]
+      vx += a * re + b * im
+      vy += b * re - a * im
+      const next = re * g.u - im * g.v
+      im = re * g.v + im * g.u
+      re = next
+      psi += (a * im - b * re) / (k + 1)
+    }
+    const core = Math.max(0, 1 - g.u * g.u - g.v * g.v),
+      speed = (dt * 1.75) / R
+    const du = (core * vx - 2 * g.v * psi) * speed,
+      dv = (core * vy + 2 * g.u * psi) * speed
+    g.u += du
+    g.v += dv
+    const radial = Math.hypot(g.u, g.v)
+    if (radial > 0.965) {
+      g.u *= 0.965 / radial
+      g.v *= 0.965 / radial
+    }
+    const f = wrap((Math.atan2(g.v, g.u) / TAU) * n, n),
+      i = Math.floor(f),
+      t = f - i
+    const a = ring[i],
+      b = ring[(i + 1) % n]
+    const ra = Math.hypot(a.surface.x, a.surface.y),
+      rb = Math.hypot(b.surface.x, b.surface.y)
+    // The newly advancing hyaline cap contains fewer visible granules.
+    const outer = (ra + (rb - ra) * t) * (0.96 - 0.065 * clamp((a.flux + b.flux) / (R * 1.3), 0, 1))
+    g.x = g.u * outer
+    g.y = g.v * outer
+    g.radius = g.size * R
+  }
+}
+
+function deformMembrane(c, dt) {
+  const m = c.membrane,
+    ring = m.sectors,
+    n = ring.length,
+    R = 0.5 * Math.sqrt(c.length * c.width)
+  const distance = Math.hypot(m.aimX, m.aimY)
+  const biasX = distance ? m.aimX / distance : 0,
+    biasY = distance ? m.aimY / distance : 0
+  const holding = c.grip?.hunter === c
+  const cup = holding
+    ? clamp(Math.atan2(c.grip.prey.width * 0.52, Math.max(0.55 * R, distance * c.length)), 0.35, 0.95)
+    : 0
+  const cc = Math.cos(cup),
+    ss = Math.sin(cup)
+  if (dt && m.random() < dt * (0.85 + 0.54 * c.genes.markings)) softenCortex(m)
+  const activation = 1 - Math.exp(-dt * 2.6),
+    adapt = 1 - Math.exp(-dt * 0.23)
+  let mean = 0
+  for (let i = 0; i < n; i++) {
+    const s = ring[i],
+      a = ring[(i + n - 1) % n],
+      b = ring[(i + 1) % n]
+    const forward = s.dx * biasX + s.dy * biasY
+    let food = distance ? Math.exp((forward - 1) * 3.3) : 0
+    if (holding) {
+      const side = s.dy * biasX - s.dx * biasY
+      food =
+        0.74 * (Math.exp((forward * cc + side * ss - 1) * 12) + Math.exp((forward * cc - side * ss - 1) * 12))
+    }
+    s.nextSoft = clamp(
+      s.softness +
+        dt *
+          (0.72 * ((a.softness + b.softness) * 0.5 - s.softness) - (0.14 + 0.17 * s.adaptation) * s.softness),
+      0,
+      2.3,
+    )
+    const drive = Math.max(
+      0.035,
+      0.1 + s.softness * 1.18 + food * (1.05 + 0.92 * s.softness) + s.cue * 1.1 - 0.27 * s.adaptation,
+    )
+    s.activity += activation * (drive - s.activity)
+    s.adaptation += adapt * (s.activity - s.adaptation)
+    mean += s.activity
+  }
+  mean /= n
+  const pressure = c.length * (holding ? 0.16 : c.mode === 'hunting' ? 0.46 : 0.34)
+  const flow = m.flow
+  flow.fill(0)
+  for (const s of ring) {
+    s.softness = s.nextSoft
+    s.flux = (s.activity - mean) * pressure
+    // The first moment transports the bulk; higher moments feed separate
+    // lobes. All sectors contribute in the same instant.
+    let re = 1,
+      im = 0
+    for (let k = 0; k < 3; k++) {
+      const next = re * s.dx - im * s.dy
+      im = re * s.dy + im * s.dx
+      re = next
+      flow[k * 2] += (s.flux * re * 2) / n
+      flow[k * 2 + 1] += (s.flux * im * 2) / n
+    }
+    const localGrip = clamp(0.5 - 0.45 * (s.activity - mean) + 0.18 * c.cover, 0.1, 0.92)
+    s.adhesion += activation * (localGrip - s.adhesion)
+  }
+  m.streamX += dt * flow[0] * 0.74
+  m.streamY += dt * flow[1] * 0.74
+  let area = 0
+  for (let i = 0; i < n; i++) {
+    const s = ring[i],
+      adjacent = (ring[(i + n - 1) % n].radius + ring[(i + 1) % n].radius) * 0.5
+    const bulk = flow[0] * s.dx + flow[1] * s.dy
+    const drift = s.shear * s.activity + 0.19 * (s.dx * biasY - s.dy * biasX) * Math.min(1, s.activity)
+    const gradient = drift > 0 ? s.radius - ring[(i + n - 1) % n].radius : ring[(i + 1) % n].radius - s.radius
+    // Tangential transport lets one flank advance ahead of the other.
+    // Differential cortical tension preserves round, unequal shoulders.
+    const velocity =
+      (s.flux - 0.64 * bulk) / R +
+      0.34 * (s.rest - s.radius) +
+      2.35 * s.stiffness * (adjacent - s.radius) -
+      (drift * gradient * n) / TAU
+    s.next = clamp(s.radius + dt * velocity, 0.42, 2.72)
+  }
+  for (let i = 0; i < n; i++) area += ring[i].next * ring[(i + 1) % n].next
+  const scale = Math.sqrt(m.area / Math.max(0.001, area))
+  place(c.nodes[0], 0, 0, R * 0.34, -1, dt)
+  for (let i = 0; i < n; i++) {
+    const s = ring[i]
+    s.radius = s.next * scale
+    const radius = R * s.radius * (0.29 + 0.71 * Math.sqrt(c.tissue?.[i + 1] ?? 1))
+    const cap = Math.min(R * 0.2, radius * 0.32)
+    place(s.surface, s.dx * radius, s.dy * radius, cap, 0, dt)
+    place(c.nodes[i + 1], s.dx * (radius - cap), s.dy * (radius - cap), cap, 0, dt)
+  }
+  c.nodeCount = n + 1
+  streamCytoplasm(c, dt, R)
 }
 
 // Local, deforming tissue. The same joints supply the optical surface,
 // resistance elements, collision hull and attachment sites.
 function shapeCell(c, dt) {
+  if (c.membrane) {
+    deformMembrane(c, dt)
+    return
+  }
   const p = c.plan,
     g = c.genes,
     L = c.length,
     R = c.width * 0.5
   const phase = c.gait,
     steer = c.steer
-  const head =
-    R *
-    (p.bear ? 0.28 : p.worm ? 0.18 : p.flag ? 0.41 : p.slipper ? 0.69 : p.bell ? 0.81 : p.lobe ? 0.64 : 0.1)
-  const tail = R * (p.bear ? 0.54 : p.worm ? 0.055 : p.green ? 0.26 : p.lobe ? 0.66 : p.slipper ? 0.36 : 0.1)
+  const head = R * (p.bear ? 0.28 : p.worm ? 0.18 : p.flag ? 0.41 : p.slipper ? 0.69 : p.bell ? 0.81 : 0.1)
+  const tail = R * (p.bear ? 0.54 : p.worm ? 0.055 : p.green ? 0.26 : p.slipper ? 0.36 : 0.1)
   let x = L * 0.5 - head,
     y = 0
   const step = (L - head - tail) / (SPINE - 1)
@@ -290,22 +557,7 @@ function shapeCell(c, dt) {
       dt,
     )
   }
-  const branches = p.lobe ? 4 + Math.round(g.taper * 2) : 0
-  c.nodeCount = SPINE + branches
-  for (let i = 0; i < branches; i++) {
-    const parent = 1 + ((i * 3) % 8),
-      base = c.nodes[parent],
-      side = i % 2 ? -1 : 1
-    const pulse = 0.5 + 0.5 * Math.sin(c.phase + phase * 0.47 + i * 2.39)
-    place(
-      c.nodes[SPINE + i],
-      base.x + R * (0.37 + 1.12 * Math.cos(i * 2.9 + phase * 0.21)),
-      base.y + side * base.r * (0.81 + 1.25 * pulse),
-      base.r * (0.24 + 0.34 * pulse),
-      parent,
-      dt,
-    )
-  }
+  c.nodeCount = SPINE
   if (p.bear) placeBearFeet(c, dt)
   if (c.tissue) for (let i = 0; i < c.nodeCount; i++) c.nodes[i].r *= 0.29 + 0.71 * Math.sqrt(c.tissue[i])
   if (!p.flag) return
@@ -398,16 +650,11 @@ function swim(c, fluid, effort, dt) {
       vy = (a.vy + b.vy) * 0.5
     if (body) {
       const radius = (a.r + b.r) * 0.5
-      // Ciliary slip on opposing flanks turns the cell. Lobose forms gain
-      // traction by alternately attaching and retracting at the substrate.
       for (const side of [-1, 1]) {
-        const grip = p.glass
-          ? 0.82
-          : p.lobe
-          ? (0.4 + 0.6 * c.cover) * (0.5 + 0.5 * Math.sin(c.gait * 0.53 + side + (x / c.length) * 4))
-          : 0
-        const glide = p.glass ? (4 + 4 * c.genes.cilia) * effort : 7 * effort
-        const slip = -stroke * (1 - side * c.steer * 0.92) - grip * glide * (1 - side * c.steer * 0.68)
+        const grip = p.glass ? 0.82 : 0
+        const slip =
+          -stroke * (1 - side * c.steer * 0.92) -
+          (p.glass ? grip * (4 + 4 * c.genes.cilia) * effort * (1 - side * c.steer * 0.68) : 0)
         element(
           x,
           y + side * radius * 0.72,
@@ -423,38 +670,53 @@ function swim(c, fluid, effort, dt) {
       }
     } else element(x, y, vx, vy, dx / len, dy / len, len * 0.68, 0, 0, 0, 1.98, dz / len, (a.vz + b.vz) * 0.5)
   }
-  for (let i = 1; i < c.nodeCount; i++) strip(c.nodes[c.nodes[i].parent], c.nodes[i], true)
-  if (p.flag) for (let i = 1; i < c.tail.length; i++) strip(c.tail[i - 1], c.tail[i], false)
-  if (c.feet)
-    for (const leg of c.feet) {
-      if (!leg.planted) continue
-      const foot = c.nodes[leg.tip],
-        wx = c.x + foot.x * c.cos - foot.y * c.sin,
-        wy = c.y + foot.x * c.sin + foot.y * c.cos
-      if (leg.anchorX === null) {
-        leg.anchorX = wx
-        leg.anchorY = wy
-      }
-      const dx = offset(leg.anchorX - wx, fluid.dx * fluid.nx),
-        dy = offset(leg.anchorY - wy, fluid.dy * fluid.ny)
-      const errorX = clamp(dx * c.cos + dy * c.sin, -5, 5),
-        errorY = clamp(dy * c.cos - dx * c.sin, -5, 5)
-      // Planted feet resist slip against the glass or debris. The resulting
-      // forces and moments enter the same balance as the surrounding fluid.
+  if (c.membrane) {
+    const { sectors, flow } = c.membrane
+    for (let i = 0; i < sectors.length; i++) {
+      const s = sectors[i],
+        next = sectors[(i + 1) % sectors.length],
+        a = s.surface,
+        b = next.surface
+      const dx = b.x - a.x,
+        dy = b.y - a.y,
+        d = Math.max(0.01, Math.hypot(dx, dy))
+      const grip = (s.adhesion + next.adhesion) * 0.5
+      // Continuous cortical slip against the substrate converts the
+      // pressure imbalance into motion. It has no stride or reset phase.
+      const ux = flow[0] + 0.22 * (flow[2] * s.dx + flow[3] * s.dy)
+      const uy = flow[1] + 0.22 * (flow[3] * s.dx - flow[2] * s.dy)
       element(
-        foot.x,
-        foot.y,
-        foot.vx - 6 * errorX,
-        foot.vy - 6 * errorY,
-        1,
-        0,
-        c.length * (0.34 + 1.65 * c.cover),
-        0,
-        0,
-        1,
-        1,
+        (a.x + b.x) * 0.5,
+        (a.y + b.y) * 0.5,
+        (a.vx + b.vx) * 0.5,
+        (a.vy + b.vy) * 0.5,
+        dx / d,
+        dy / d,
+        d,
+        -ux * grip * 1.85,
+        -uy * grip * 1.85,
+        grip,
       )
     }
+  } else for (let i = 1; i < c.nodeCount; i++) strip(c.nodes[c.nodes[i].parent], c.nodes[i], true)
+  if (p.flag) for (let i = 1; i < c.tail.length; i++) strip(c.tail[i - 1], c.tail[i], false)
+  function substrateContact(foot, leg, weight) {
+    const wx = c.x + foot.x * c.cos - foot.y * c.sin,
+      wy = c.y + foot.x * c.sin + foot.y * c.cos
+    if (leg.anchorX === null) {
+      leg.anchorX = wx
+      leg.anchorY = wy
+    }
+    const dx = offset(leg.anchorX - wx, fluid.dx * fluid.nx),
+      dy = offset(leg.anchorY - wy, fluid.dy * fluid.ny)
+    const errorX = clamp(dx * c.cos + dy * c.sin, -5, 5),
+      errorY = clamp(dy * c.cos - dx * c.sin, -5, 5)
+    // Adhesion resists slip at this physical contact point.
+    element(foot.x, foot.y, foot.vx - 6 * errorX, foot.vy - 6 * errorY, 1, 0, weight, 0, 0, 1, 1)
+  }
+  if (c.feet)
+    for (const foot of c.feet)
+      if (foot.planted) substrateContact(c.nodes[foot.tip], foot, c.length * (0.34 + 1.65 * c.cover))
   const det = Math.max(1e-7, xx * yy - xy * xy)
   const ux = (yy * bx - xy * by) / det,
     uy = (xx * by - xy * bx) / det
