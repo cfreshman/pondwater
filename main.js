@@ -23,6 +23,8 @@ let pond,
 let lastTime = null,
   nextPaint = null,
   remainder = 0,
+  settlingSteps = Math.round(4 / stepTime),
+  settlingTimer = 0,
   frame = 0,
   resizeKey = '',
   resizeTimer
@@ -37,9 +39,14 @@ function drawingRatio(width, height, dpr) {
   return Math.min(dpr || 1, Math.sqrt(2400000 / Math.max(1, width * height)))
 }
 function paint(scene = pond) {
-  if (!scene) return
+  if (!scene || settlingSteps > 0) return
   drawSlide(water, scene, Boolean(tissue))
   if (tissue) tissue.draw(scene)
+}
+function drawField() {
+  drawSubstrate(ground, pond)
+  if (tissue) tissue.substrate(substrate)
+  paint()
 }
 function fit() {
   const rect = stage.getBoundingClientRect(),
@@ -50,7 +57,8 @@ function fit() {
   const scale = Math.sqrt((rect.width * rect.height) / REFERENCE_AREA) * (phone ? phoneZoom : 1)
   const w = rect.width / scale,
     h = rect.height / scale
-  if (!pond)
+  const first = !pond
+  if (first)
     pond = new Pond(w, h, crypto.getRandomValues(new Uint32Array(1))[0], { tardigrade: forceWaterBear })
   else if (Math.abs(pond.width - w) + Math.abs(pond.height - h) > 1e-6) pond.resize(w, h)
   poses = new SlideFrames()
@@ -61,13 +69,28 @@ function fit() {
   }
   ground.setTransform(substrate.width / w, 0, 0, substrate.height / h, 0, 0)
   water.setTransform(waterCanvas.width / w, 0, 0, waterCanvas.height / h, 0, 0)
-  drawSubstrate(ground, pond)
-  if (tissue) tissue.substrate(substrate)
-  paint()
+  if (first) resume()
+  else if (!settlingSteps) drawField()
 }
 function queueFit() {
   clearTimeout(resizeTimer)
   resizeTimer = setTimeout(fit, 70)
+}
+function settle() {
+  if (document.hidden) return
+  // Before the first visible frame, WebKit can throttle animation callbacks.
+  // Run ordinary solver steps in short tasks without waiting on the display.
+  const deadline = performance.now() + 8
+  do {
+    pond.step(stepTime)
+    settlingSteps--
+  } while (settlingSteps > 0 && performance.now() < deadline)
+  if (settlingSteps > 0) {
+    settlingTimer = setTimeout(settle, 0)
+    return
+  }
+  drawField()
+  frame = requestAnimationFrame(animate)
 }
 function animate(now) {
   if (document.hidden) return
@@ -89,10 +112,13 @@ function animate(now) {
 }
 function resume() {
   cancelAnimationFrame(frame)
+  clearTimeout(settlingTimer)
   lastTime = nextPaint = null
   remainder = 0
   poses.previousTime = null
-  if (!document.hidden) frame = requestAnimationFrame(animate)
+  if (!pond || document.hidden) return
+  if (settlingSteps) settle()
+  else frame = requestAnimationFrame(animate)
 }
 tissueCanvas.addEventListener('webglcontextlost', (event) => {
   event.preventDefault()
@@ -101,11 +127,10 @@ tissueCanvas.addEventListener('webglcontextlost', (event) => {
 })
 tissueCanvas.addEventListener('webglcontextrestored', () => {
   tissue = Tissue.open(tissueCanvas)
-  if (tissue) tissue.substrate(substrate)
+  if (tissue && pond && !settlingSteps) tissue.substrate(substrate)
   paint()
 })
 new ResizeObserver(queueFit).observe(stage)
 window.addEventListener('resize', queueFit)
 document.addEventListener('visibilitychange', resume)
 fit()
-resume()
