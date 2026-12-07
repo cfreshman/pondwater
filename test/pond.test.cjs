@@ -43,15 +43,57 @@ function specimen(pond, form, heading, lineage) {
   return c
 }
 
-test('all seven forms seed a drop, only the small flagellates have a propulsive filament', () => {
-  for (const seed of [1, 24, 318, 8001]) {
-    const p = new Pond(1000, 560, seed)
-    assert(forms.every((form) => p.cells.some((c) => c.genes.form === form)))
-    for (const c of p.cells) {
-      assert.equal(c.tail.length > 0, c.genes.form === 'flagellate')
-      if (c.tail.length) assert(c.adultLength <= 31)
+test('drops sample distinct communities, with every common form sometimes absent and sometimes abundant', () => {
+  for (const [width, height] of [[1000, 560], [468, 766]]) {
+    const present = new Map(forms.map((f) => [f, 0])),
+      dominant = new Set(),
+      mixtures = new Set(),
+      richness = new Set()
+    for (let seed = 0; seed < 180; seed++) {
+      const p = new Pond(width, height, seed),
+        counts = new Map()
+      let area = 0
+      for (const c of p.cells) {
+        const form = c.genes.form
+        assert.equal(c.tail.length > 0, form === 'flagellate')
+        if (c.tail.length) assert(c.adultLength <= 31)
+        if (c.plan.bear) continue
+        assert.equal(p.sourceLineages[c.lineage].genes.form, form)
+        counts.set(form, (counts.get(form) || 0) + 1)
+        area += c.area
+      }
+      assert(area > 0 && area <= width * height * 0.034)
+      const total = [...counts.values()].reduce((sum, n) => sum + n, 0)
+      for (const [form, n] of counts) {
+        present.set(form, present.get(form) + 1)
+        if (n >= total * 0.5 && n >= 3) dominant.add(form)
+      }
+      mixtures.add([...counts.keys()].sort().join(','))
+      richness.add(counts.size)
     }
+    for (const n of present.values()) assert(n > 10 && n < 165)
+    assert.equal(dominant.size, forms.length)
+    assert(mixtures.size > 40 && Math.min(...richness) <= 3 && Math.max(...richness) >= 6)
   }
+})
+
+test('neighboring bells can share a filament, and later hatchlings sample local lineages', () => {
+  const p = new Pond(1000, 560, 49)
+  const strand = p.beds.find((b) => b.kind === 'thread' && p.cells.filter((c) => c.stalk?.bed === b).length >= 2)
+  assert(strand)
+  const anchored = p.cells.filter((c) => c.stalk?.bed === strand)
+  assert(new Set(anchored.map((c) => c.stalk.x)).size > 1)
+  for (const c of anchored) assert.equal(p.sourceLineages[c.lineage].bed, strand)
+  const arrivals = new Map()
+  for (let i = 0; i < 500; i++) {
+    p.food.length = 0
+    p.receiveRestingStage()
+    const { genes, lineage } = p.food[0].resting
+    assert.equal(genes.form, p.sourceLineages[lineage].genes.form)
+    arrivals.set(lineage, (arrivals.get(lineage) || 0) + 1)
+  }
+  const sorted = p.sourceLineages.slice().sort((a, b) => a.weight - b.weight)
+  assert(arrivals.get(sorted.at(-1).lineage) > 2 * arrivals.get(sorted[0].lineage))
 })
 
 test('nose-to-nose contact is solid but cannot be a feeding site', () => {
@@ -569,10 +611,58 @@ test('immigrating bears walk in progressively, with no opposite-edge copy or con
   assert.equal(checked.size, 4)
 })
 
+test('an amoeba starts compact, rounds up at rest and resumes crawling toward food', () => {
+  const p = new Pond(1000, 560, 88)
+  p.random = randomStream(24)
+  const a = p.spawn(founderGenes(randomStream(71), 'amoeba'), 450, 280, 0, 71, 34)
+  p.cells = [a]
+  p.beds = []
+  p.food = []
+  p.microbes.agents = []
+  const outlineRatio = () => {
+    const radii = a.nodes.slice(1).map((n) => Math.hypot(n.x, n.y) + n.r)
+    return Math.max(...radii) / Math.min(...radii)
+  }
+  const step = () => {
+    p.time += 1 / 30
+    p.move(a, 1 / 30)
+    p.fluid.step(1 / 30)
+  }
+  assert(outlineRatio() > 1.01 && outlineRatio() < 1.15)
+  a.senseIn = 1e7
+  a.mode = 'grazing'
+  a.energy = a.reserve * 0.35
+  for (let i = 0; i < 180; i++) {
+    a.target = { x: a.x + 65, y: a.y + 23, value: 1 }
+    step()
+    assert.equal(a.membrane.restLeft, 0)
+  }
+  assert(outlineRatio() > 1.5)
+
+  a.target = null
+  a.mode = 'drifting'
+  a.energy = a.reserve * 1.15
+  for (let i = 0; i < 3600 && a.membrane.quiet < 0.99; i++) step()
+  assert(a.membrane.restLeft > 0 && outlineRatio() < 1.15)
+  assert(Math.hypot(a.vx, a.vy) < a.length * 0.01)
+
+  a.senseIn = 0
+  a.energy = a.reserve * 0.33
+  p.addFood(a.x + 0.8 * a.length, a.y, 3, 0.47)
+  step()
+  assert.equal(a.target, p.food[0])
+  assert.equal(a.membrane.restLeft, 0)
+  const x = a.x
+  for (let i = 0; i < 80; i++) step()
+  assert(a.x > x + a.length * 0.1 && outlineRatio() > 1.5)
+})
+
 test('amoebae stream continuously toward off-axis cues with simultaneous local advance and recession', () => {
   for (const angle of [0.37, 1.43, 2.66, -0.93, -2.48]) {
-    const p = new Pond(1000, 560, 88),
-      a = specimen(p, 'amoeba', 0, 71)
+    const p = new Pond(1000, 560, 88)
+    // Keep the isolated specimen independent of how many residents the drop sampled.
+    p.random = randomStream(88)
+    const a = specimen(p, 'amoeba', 0, 71)
     p.cells = [a]
     p.food = []
     p.microbes.agents = []
@@ -615,9 +705,10 @@ test('amoebae stream continuously toward off-axis cues with simultaneous local a
 
 test('free amoebae capture living prey with their deforming surface', () => {
   let engulfed = false
-  for (const [width, height, seed] of [[1000, 560, 42], [468, 766, 318]]) {
+  for (const [width, height, seed] of [[1000, 560, 318], [468, 766, 42]]) {
     const p = new Pond(width, height, seed),
       grapple = p.grapple.bind(p)
+    assert(p.cells.some((c) => c.membrane))
     let extracted = 0
     p.grapple = (link, dt) => {
       const before = link.intake,

@@ -19,6 +19,26 @@ function randomStream(seed) {
   }
 }
 
+function poisson(mean, random) {
+  let count = 0,
+    product = Math.exp(mean)
+  while (product > 1) {
+    product *= random()
+    count++
+  }
+  return Math.max(0, count - 1)
+}
+
+function weightedSample(entries, random) {
+  const total = entries.reduce((sum, entry) => sum + entry.weight, 0)
+  let draw = random() * total
+  for (const entry of entries) {
+    draw -= entry.weight
+    if (draw <= 0) return entry
+  }
+  return entries[entries.length - 1]
+}
+
 function founderGenes(r, form) {
   const hunter = form === 'worm' || form === 'ciliate' || form === 'tardigrade'
   const grazer = form === 'flagellate' || form === 'amoeba'
@@ -345,25 +365,11 @@ function touchesFood(c, f, pond) {
 // often share an origin; no species is promised a place in a drop.
 function sampleBeds(width, height, random) {
   const beds = []
-  const taxa = ['thread', 'branch', 'sheet', 'colonies', 'diatoms']
-  const preference = taxa.map(() => 0.08 + random() ** 2)
-  const chooseTaxon = () => {
-    let n = random() * preference.reduce((a, b) => a + b, 0)
-    for (let i = 0; i < taxa.length; i++) {
-      n -= preference[i]
-      if (n <= 0) return taxa[i]
-    }
-    return taxa[taxa.length - 1]
-  }
-  const poisson = (mean) => {
-    let count = 0,
-      product = Math.exp(mean)
-    while (product > 1) {
-      product *= random()
-      count++
-    }
-    return Math.max(0, count - 1)
-  }
+  const taxa = ['thread', 'branch', 'sheet', 'colonies', 'diatoms'].map((kind) => ({
+    kind,
+    weight: 0.08 + random() ** 2,
+  }))
+  const chooseTaxon = () => weightedSample(taxa, random).kind
   const add = (kind, x, y, extent, angle, loose = false) =>
     beds.push({
       x: wrap(x, width),
@@ -378,14 +384,14 @@ function sampleBeds(width, height, random) {
     })
   const short = Math.min(width, height),
     fertility = 0.38 + random() * 1.28
-  const patches = 1 + poisson(2.0 * fertility)
+  const patches = 1 + poisson(2.0 * fertility, random)
   let projected = 0
   for (let i = 0; i < patches; i++) {
     const x = random() * width,
       y = random() * height,
       angle = random() * TAU,
       resident = chooseTaxon()
-    const fragments = poisson(0.72 + fertility * random() * 1.3)
+    const fragments = poisson(0.72 + fertility * random() * 1.3, random)
     for (let j = 0; j < fragments; j++) {
       const kind = random() < 0.75 ? resident : chooseTaxon()
       const extent =
@@ -408,10 +414,10 @@ function sampleBeds(width, height, random) {
       )
     }
   }
-  const deposits = poisson(1.1 + fertility * 1.25)
+  const deposits = poisson(1.1 + fertility * 1.25, random)
   for (let i = 0; i < deposits; i++)
     add('floc', random() * width, random() * height, 23 + random() * 68, random() * TAU)
-  const detached = Math.min(2, poisson(0.72 + random() * 0.75))
+  const detached = Math.min(2, poisson(0.72 + random() * 0.75, random))
   for (let i = 0; i < detached; i++)
     add(
       random() < 0.57 ? 'fragment' : 'floc',
@@ -422,6 +428,43 @@ function sampleBeds(width, height, random) {
       true,
     )
   return beds
+}
+
+// Relative occurrence in open water, on vegetation and in sediment.
+const habitatAffinity = {
+  worm:       { water: 0.25, plant: 0.75, sediment: 1.5 },
+  flagellate: { water: 1.7,  plant: 1.05, sediment: 0.8 },
+  ciliate:    { water: 1.3,  plant: 0.9,  sediment: 1.2 },
+  amoeba:     { water: 0.25, plant: 1.05, sediment: 1.65 },
+  diatom:     { water: 0.55, plant: 1.3,  sediment: 1.15 },
+  bell:       { water: 0.08, plant: 1.6,  sediment: 1.15 },
+  desmid:     { water: 1.05, plant: 1.15, sediment: 0.5 },
+}
+
+function filamentProfile(length, random) {
+  const phase = random() * TAU,
+    period = 1.5 + random() * 2.7,
+    bow = (0.026 + random() * 0.062) * length
+  return { phase, bend: (t) => bow * (Math.sin(t * period + phase) + 0.21 * Math.sin(6 * t + phase * 0.7)) }
+}
+
+function bedPoint(bed, random) {
+  const e = bed.extent,
+    t = random()
+  let x = (t - 0.5) * e * 0.56,
+    y = (random() - 0.5) * e * 0.12
+  if (bed.kind === 'thread' || bed.kind === 'fragment') {
+    const layout = randomStream(bed.seed)
+    layout() // The strand's width precedes its bend in the specimen.
+    x = (t - 0.5) * e
+    y = filamentProfile(e, layout).bend(t)
+  } else if (bed.kind === 'branch') {
+    x = (-0.48 + t * 0.085) * e
+    y *= 0.24
+  }
+  const co = Math.cos(bed.angle),
+    si = Math.sin(bed.angle)
+  return { x: bed.x + x * co - y * si, y: bed.y + x * si + y * co }
 }
 
 class Pond {
@@ -442,22 +485,7 @@ class Pond {
     const r = this.random
     this.beds = sampleBeds(width, height, r)
     for (let i = 0; i < Math.round(100 * sampleFraction); i++) this.growFood()
-    this.sourceLineages = []
-    const startingForms = forms.slice()
-    for (let i = 0; i < 2; i++) startingForms.push(forms[Math.floor(r() * forms.length)])
-    let stockArea = 0
-    for (const [lineage, form] of startingForms.entries()) {
-      const genes = founderGenes(r, form)
-      this.sourceLineages.push({ genes, lineage })
-      const count = 1 + Math.floor(r() * (form === 'worm' || form === 'bell' ? 1.45 : 2.6))
-      for (let j = 0; j < count; j++) {
-        const variant = inherit(genes, r),
-          plan = bodyPlan(variant)
-        if (stockArea + plan.area > width * height * 0.034 && (j > 0 || lineage >= forms.length)) continue
-        const cell = this.spawn(variant, r() * width, r() * height, 0, lineage, 16 + r() * 38, plan)
-        stockArea += cell.area
-      }
-    }
+    this.seedCommunity(sampleFraction)
     // Passive tracer specks make the otherwise transparent flow observable.
     this.silt = Array.from({ length: Math.round(190 * sampleFraction) }, () => ({
       x: r() * width,
@@ -474,6 +502,51 @@ class Pond {
     if (options.tardigrade || r() < 1 / 3) this.addWaterBear(options.tardigrade ? 'center' : 'resident')
     this.scheduleBearVisit()
     this.nextSediment = 12 + r() * 45
+  }
+
+  seedCommunity(sampleFraction) {
+    const r = this.random
+    const sites = [{ bed: null, habitat: 'water', weight: 4.5 * sampleFraction }]
+    for (const bed of this.beds) {
+      const habitat = bed.kind === 'floc' || bed.kind === 'diatoms' ? 'sediment' : 'plant'
+      sites.push({ bed, habitat, weight: Math.sqrt(bed.extent / 60) })
+    }
+    // Draw the surrounding population first. Related individuals can share a
+    // patch, and a lineage present in sediment may miss the initial field.
+    const regional = forms.map((form) => ({ form, abundance: 0.10 + r() ** 2 }))
+    const pools = {}
+    for (const habitat of ['water', 'plant', 'sediment']) {
+      pools[habitat] = regional.map(({ form, abundance }) => ({
+        form,
+        weight: abundance * habitatAffinity[form][habitat],
+      }))
+    }
+    this.sourceLineages = []
+    const sources = 4 + poisson(4.8 * Math.sqrt(sampleFraction), r)
+    for (let lineage = 0; lineage < sources; lineage++) {
+      const { bed, habitat } = weightedSample(sites, r)
+      const { form } = weightedSample(pools[habitat], r)
+      this.sourceLineages.push({ genes: founderGenes(r, form), lineage, bed, weight: 0.45 + 1.9 * r() ** 2 })
+    }
+
+    const count = 3 + poisson((7 + 16 * r()) * sampleFraction, r)
+    const budget = this.width * this.height * 0.034
+    let area = 0
+    for (let i = 0; i < count; i++) {
+      const { genes, lineage, bed } = weightedSample(this.sourceLineages, r)
+      const variant = inherit(genes, r),
+        plan = bodyPlan(variant)
+      if (area && area + plan.area > budget) continue
+      const nearBed = bed && (plan.bell || r() < 0.74)
+      const point = nearBed ? bedPoint(bed, r) : { x: r() * this.width, y: r() * this.height }
+      if (nearBed && !plan.bell) {
+        const spread = 32 + plan.length * 1.65
+        point.x += (r() - r()) * spread
+        point.y += (r() - r()) * spread
+      }
+      this.spawn(variant, point.x, point.y, 0, lineage, 16 + r() * 38, plan, bed)
+      area += plan.area
+    }
   }
 
   scheduleBearVisit() {
@@ -518,7 +591,7 @@ class Pond {
     return bear
   }
 
-  spawn(g, x, y, generation, lineage, age = 0, p = bodyPlan(g)) {
+  spawn(g, x, y, generation, lineage, age = 0, p = bodyPlan(g), bed = null) {
     const r = this.random,
       { length: L, breadth, area, reserve } = p
     const c = {
@@ -579,36 +652,22 @@ class Pond {
     c.weights = Float64Array.from(c.nodes.slice(0, c.nodeCount), (n) => n.r * n.r)
     const total = c.weights.reduce((a, b) => a + b, 0)
     for (let i = 0; i < c.nodeCount; i++) c.weights[i] /= total
-    if (p.bell) this.settleBell(c, generation === 0)
+    if (p.bell) this.settleBell(c, bed)
     this.cells.push(c)
     return c
   }
 
-  settleBell(c, founder) {
-    const r = this.random
-    // Attached founders belong on a real piece of sediment. A daughter settles
-    // near her parent, on the same substrate.
-    let x = c.x,
+  settleBell(c, bed) {
+    const x = c.x,
       y = c.y,
-      attachment = null
-    if (founder) {
-      const beds = this.beds.filter((b) => b.kind === 'floc')
-      const candidates = beds.length ? beds : this.beds
-      const bed = candidates[Math.floor(r() * candidates.length)]
-      if (bed) {
-        attachment = bed
-        x = bed.x + (r() - 0.5) * 9
-        y = bed.y + (r() - 0.5) * 6
-      }
-    }
-    const length = c.adultLength * (0.7 + 0.85 * r())
+      length = c.adultLength * (0.7 + 0.85 * this.random())
     c.stalk = {
       x: wrap(x, this.width),
       y: wrap(y, this.height),
       length,
       contract: 0,
       restAngle: c.angle,
-      bed: attachment,
+      bed,
     }
     c.x = wrap(x + c.cos * (length + c.length * 0.46), this.width)
     c.y = wrap(y + c.sin * (length + c.length * 0.46), this.height)
@@ -677,10 +736,10 @@ class Pond {
     const r = this.random
     this.nextSediment = this.time + 10 - Math.log(Math.max(1e-8, 1 - r())) * 29
     if (this.food.reduce((n, f) => n + Number(Boolean(f.resting)), 0) >= 5) return
-    const donor = this.sourceLineages[Math.floor(r() * this.sourceLineages.length)]
+    const donor = weightedSample(this.sourceLineages, r)
     const genes = inherit(donor.genes, r),
       plan = bodyPlan(genes)
-    const bed = this.beds[Math.floor(r() * this.beds.length)]
+    const bed = donor.bed
     const x = bed ? bed.x + (r() - r()) * bed.extent * 0.52 : r() * this.width
     const y = bed ? bed.y + (r() - r()) * 25 : r() * this.height
     this.food.push({
@@ -1047,9 +1106,10 @@ class Pond {
     if (c.stalk) this.holdBell(c, dt)
     const light = 0.85 + 0.15 * Math.cos((c.x / this.width) * TAU + this.time * 0.021)
     const gain = (0.013 * c.genes.light ** 2 * (1 - 0.58 * c.genes.shell) * light) / (1 + 6 * c.crowding)
+    const activeEffort = c.membrane ? effort * (1 - c.membrane.quiet) : effort
     const cost = c.plan.bear
       ? 0.00029 + 0.0001 * effort ** 2 + 0.00004 * c.genes.size
-      : 0.0031 + 0.0014 * effort ** 2 + 0.0016 * c.genes.jaw + 0.0011 * c.genes.size
+      : 0.0031 + 0.0014 * activeEffort ** 2 + 0.0016 * c.genes.jaw + 0.0011 * c.genes.size
     c.energy = clamp(c.energy + dt * c.reserve * (gain - cost), 0, c.reserve * 1.27)
     if (c.energy > c.reserve * 0.3 && c.health < 1 && !c.grip) {
       const repair = Math.min(1 - c.health, dt * 0.009)
@@ -1317,12 +1377,11 @@ class Pond {
     }
     const x = c.stalk ? c.stalk.x + nx * 3 : c.x + nx * c.width * 0.48
     const y = c.stalk ? c.stalk.y + ny * 3 : c.y + ny * c.width * 0.48
-    const child = this.spawn(g, x, y, c.generation + 1, c.lineage, 0, plan)
+    const child = this.spawn(g, x, y, c.generation + 1, c.lineage, 0, plan, c.stalk?.bed)
     child.energy = available * 0.47
     c.energy = available * 0.51
     c.x = wrap(c.x - nx * c.width * 0.34, this.width)
     c.y = wrap(c.y - ny * c.width * 0.34, this.height)
-    if (child.stalk && c.stalk) child.stalk.bed = c.stalk.bed
     if (!child.stalk) {
       child.angle = c.angle + 0.26 * (this.random() - 0.5)
       updateHull(child)

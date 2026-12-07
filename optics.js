@@ -137,10 +137,7 @@ function floc(ctx, x, y, size, rng) {
 }
 
 function algalStrand(ctx, length, width, rng) {
-  const phase = rng() * TAU,
-    period = 1.5 + rng() * 2.7,
-    bow = (0.026 + rng() * 0.062) * length
-  const bend = (t) => bow * (Math.sin(t * period + phase) + 0.21 * Math.sin(6 * t + phase * 0.7))
+  const { phase, bend } = filamentProfile(length, rng)
   const count = Math.max(5, Math.round(length / (width * (2.8 + rng() * 1.9))))
   const point = (t) => ({ x: (t - 0.5) * length, y: bend(t) })
   const radius = (t) => width * (0.92 + 0.08 * Math.sin(t * 11 + phase))

@@ -248,14 +248,16 @@ function amoebaMembrane(pattern) {
       0.08 * Math.sin(2 * angle + phases[0]) +
       0.055 * Math.cos(3 * angle + phases[1]) +
       0.034 * Math.sin(5 * angle + phases[2])
+    const rounded = 1 + 0.32 * (rest - 1)
     const stiffness = 0.91 + 0.24 * Math.sin(2 * angle + phases[3]) + 0.14 * Math.cos(3 * angle + phases[4])
     const shear = 0.11 * Math.sin(angle + phases[4]) + 0.09 * Math.cos(3 * angle + phases[1])
     return {
       dx: Math.cos(angle),
       dy: Math.sin(angle),
       rest,
-      radius: rest,
-      next: rest,
+      rounded,
+      radius: rounded,
+      next: rounded,
       stiffness,
       shear,
       surface: joint(),
@@ -292,15 +294,38 @@ function amoebaMembrane(pattern) {
     streamY: 0,
     aimX: 0,
     aimY: 0,
+    quiet: 0.9,
+    restLeft: 0,
   }
   const initial = 2 + Math.floor(random() * 4)
   for (let i = 0; i < initial; i++) softenCortex(membrane)
-  // The sampled cell already has irregular contours when it enters the field.
+  // Local differences in compliance persist even in the rounded cell.
   for (const s of sectors) {
-    s.radius += 0.62 * s.softness
+    s.softness *= 0.38
     s.activity += s.softness * 0.52
   }
   return membrane
+}
+
+function updateAmoebaRest(c, distance, dt) {
+  const m = c.membrane,
+    reserve = c.energy / c.reserve
+  const grazing = c.mode === 'grazing' && c.target?.value > 0
+  const engaged =
+    c.grip ||
+    c.mode === 'fleeing' ||
+    c.mode === 'struggling' ||
+    (c.mode === 'hunting' && c.target?.health > 0) ||
+    (grazing && (reserve < 0.50 || (reserve < 0.82 && distance < 0.8)))
+  if (engaged) m.restLeft = 0
+  else if (m.restLeft > 0) m.restLeft = Math.max(0, m.restLeft - dt)
+  else {
+    const fullness = clamp((reserve - 0.45) / 0.65, 0, 1)
+    const rate = (0.014 + 0.052 * fullness ** 2) * (grazing ? 0.55 : 1)
+    if (m.random() < rate * dt) m.restLeft = 5 + 4 * fullness - 5 * Math.log(1 - m.random())
+  }
+  const resting = m.restLeft > 0
+  m.quiet += ((resting ? 1 : 0) - m.quiet) * (1 - Math.exp(-dt * (resting ? 0.85 : engaged ? 2.4 : 1.1)))
 }
 
 function softenCortex(m) {
@@ -403,6 +428,8 @@ function deformMembrane(c, dt) {
     n = ring.length,
     R = 0.5 * Math.sqrt(c.length * c.width)
   const distance = Math.hypot(m.aimX, m.aimY)
+  if (dt) updateAmoebaRest(c, distance, dt)
+  const activity = 1 - m.quiet
   const biasX = distance ? m.aimX / distance : 0,
     biasY = distance ? m.aimY / distance : 0
   const holding = c.grip?.hunter === c
@@ -411,7 +438,7 @@ function deformMembrane(c, dt) {
     : 0
   const cc = Math.cos(cup),
     ss = Math.sin(cup)
-  if (dt && m.random() < dt * (0.85 + 0.54 * c.genes.markings)) softenCortex(m)
+  if (dt && m.random() < dt * activity * (0.85 + 0.54 * c.genes.markings)) softenCortex(m)
   const activation = 1 - Math.exp(-dt * 2.6),
     adapt = 1 - Math.exp(-dt * 0.23)
   let mean = 0
@@ -426,13 +453,9 @@ function deformMembrane(c, dt) {
       food =
         0.74 * (Math.exp((forward * cc + side * ss - 1) * 12) + Math.exp((forward * cc - side * ss - 1) * 12))
     }
-    s.nextSoft = clamp(
-      s.softness +
-        dt *
-          (0.72 * ((a.softness + b.softness) * 0.5 - s.softness) - (0.14 + 0.17 * s.adaptation) * s.softness),
-      0,
-      2.3,
-    )
+    const diffusion = 0.72 * ((a.softness + b.softness) * 0.5 - s.softness)
+    const recovery = (0.14 + 0.17 * s.adaptation + m.quiet) * s.softness
+    s.nextSoft = clamp(s.softness + dt * (diffusion - recovery), 0, 2.3)
     const drive = Math.max(
       0.035,
       0.1 + s.softness * 1.18 + food * (1.05 + 0.92 * s.softness) + s.cue * 1.1 - 0.27 * s.adaptation,
@@ -442,7 +465,7 @@ function deformMembrane(c, dt) {
     mean += s.activity
   }
   mean /= n
-  const pressure = c.length * (holding ? 0.16 : c.mode === 'hunting' ? 0.46 : 0.34)
+  const pressure = c.length * activity * (holding ? 0.16 : c.mode === 'hunting' ? 0.46 : 0.34)
   const flow = m.flow
   flow.fill(0)
   for (const s of ring) {
@@ -471,13 +494,14 @@ function deformMembrane(c, dt) {
     const bulk = flow[0] * s.dx + flow[1] * s.dy
     const drift = s.shear * s.activity + 0.19 * (s.dx * biasY - s.dy * biasX) * Math.min(1, s.activity)
     const gradient = drift > 0 ? s.radius - ring[(i + n - 1) % n].radius : ring[(i + 1) % n].radius - s.radius
+    const relaxedRadius = s.rest + m.quiet * (s.rounded - s.rest)
     // Tangential transport lets one flank advance ahead of the other.
     // Differential cortical tension preserves round, unequal shoulders.
     const velocity =
       (s.flux - 0.64 * bulk) / R +
-      0.34 * (s.rest - s.radius) +
+      (0.34 + 0.8 * m.quiet) * (relaxedRadius - s.radius) +
       2.35 * s.stiffness * (adjacent - s.radius) -
-      (drift * gradient * n) / TAU
+      (activity * drift * gradient * n) / TAU
     s.next = clamp(s.radius + dt * velocity, 0.42, 2.72)
   }
   for (let i = 0; i < n; i++) area += ring[i].next * ring[(i + 1) % n].next
