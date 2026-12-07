@@ -1,0 +1,254 @@
+'use strict'
+
+// Refract the procedural slide through the moving tissue hull. No specimen
+// textures are sampled: inclusions are evaluated in material coordinates.
+const tissueVertex = `#version 300 es
+in vec2 corner;
+uniform vec4 bounds, pose;
+uniform vec2 viewSize;
+out vec2 local;
+out vec2 screenUV;
+void main(){
+  local=mix(bounds.xy,bounds.zw,corner);
+  vec2 world=pose.xy+mat2(pose.z,pose.w,-pose.w,pose.z)*local;
+  screenUV=vec2(world.x/viewSize.x,1.-world.y/viewSize.y);
+  gl_Position=vec4(screenUV*2.-1.,0.,1.);
+}`
+
+const tissueFragment = `#version 300 es
+precision highp float;
+in vec2 local;
+in vec2 screenUV;
+out vec4 pixel;
+uniform sampler2D slide;
+uniform vec2 viewSize;
+uniform vec4 startNode[16], endNode[16];
+uniform int pieces;
+uniform vec4 anatomy, life;
+uniform vec3 feedingSite;
+float hash(vec2 p){
+  vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
+  q+=dot(q,q.yzx+33.33);
+  return fract((q.x+q.y)*q.z);
+}
+float noise2(vec2 p){
+  vec2 i=floor(p), f=fract(p);f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+}
+void main(){
+  float d=10000., depthSum=0., weights=0.;
+  vec2 material=vec2(0.);
+  float blend=clamp(anatomy.y*.067,.55,1.95);
+  for(int i=0;i<16;i++){
+    if(i>=pieces) break;
+    vec4 a=startNode[i], b=endNode[i];
+    vec2 seg=b.xy-a.xy, q=local-a.xy;
+    float seg2=max(.0001,dot(seg,seg)), t=clamp(dot(q,seg)/seg2,0.,1.);
+    vec2 v=q-seg*t, axis=seg*inversesqrt(seg2);
+    float r=mix(a.z,b.z,t), rr=dot(v,v), dist=sqrt(rr)-r;
+    float z2=max(0.,r*r-rr)/max(1.,anatomy.y*anatomy.y*.25);
+    depthSum+=z2*z2*z2;
+    if(i<10){
+      // Map both directions of the tangent plane, including the round ends.
+      // Smoothly interpolate the maps across joints instead of selecting
+      // a different set of texture coordinates on each side of an overlap.
+      float weight=1./pow(.04+rr/max(1.,anatomy.y*anatomy.y),2.);
+      material+=weight*vec2(mix(a.w,b.w,t)*anatomy.x+dot(v,axis),axis.x*v.y-axis.y*v.x);
+      weights+=weight;
+    }
+    float join=max(blend-abs(d-dist),0.)/blend;
+    d=min(d,dist)-join*join*blend*.25;
+  }
+  float aa=clamp(fwidth(d),.25,2.5), focus=life.w;
+  float chamber=pow(depthSum,1./6.);
+  float shell=exp(-abs(d+.09)/(.22+aa*.19+focus*.18));
+  // Broad, lobed cells carry a continuous planar cytoplasm through all
+  // pseudopods. Its coordinates stay defined even away from the axial spine.
+  vec2 uv=anatomy.w==3. ? vec2(anatomy.x*.5-local.x,local.y) : material/max(weights,.00001);
+  float axial=clamp(uv.x/anatomy.x,0.,1.),across=uv.y;
+  vec2 m=uv+life.x+vec2(.23*sin(life.z+uv.y*.13),.15*cos(life.z*.7+uv.x*.11));
+  float slow=noise2(m*.13), fine=noise2(m*.96), dust=noise2(m*2.25);
+  float grain=.52*fine+.31*noise2(m*.42)+.17*dust;
+  float gut=(1.-smoothstep(.14,.74,abs(across/(anatomy.y*.43)-.21*sin(axial*8.+life.x))))
+    *smoothstep(.06,.28,axial)*(1.-smoothstep(.66,.96,axial));
+  float chloroplast=smoothstep(.43,.76,noise2(m*.32)+.13*sin(m.x*.87+m.y*.57))*anatomy.z;
+  float sediment=clamp((slow*.53+grain*.6-.24)*1.6,0.,1.);
+  vec2 cell=m/(1.8+.81*anatomy.z), id=floor(cell), f=fract(cell)-.5;
+  float inclusion=2.,darkCore=0.;
+  for(int ix=-1;ix<=1;ix++) for(int iy=-1;iy<=1;iy++){
+    vec2 n=vec2(ix,iy), tile=id+n;
+    vec2 center=n+(vec2(hash(tile+7.3),hash(tile+15.1))-.5)*.86;
+    float size=.045+.39*pow(hash(tile+91.7),2.7);
+    vec2 v=(f-center)*vec2(.91,1.15);
+    float dist=length(v)-size;
+    if(dist<inclusion){inclusion=dist;darkCore=hash(tile+38.2);}
+  }
+  float inside=1.-smoothstep(-aa,aa,d);
+  float lenses=exp(-14.*abs(inclusion))*chamber;
+  float core=(1.-smoothstep(-.09,.04,inclusion))*chamber;
+  float relief=chamber*(.52+.08*slow+.07*gut*sediment);
+  vec2 slope=vec2(dFdx(relief),dFdy(relief))/max(aa,.6);
+  vec2 outward=vec2(dFdx(d),dFdy(d))/max(.25,length(vec2(dFdx(d),dFdy(d))));
+  float oblique=dot(outward,vec2(-.77,.64));
+  if(d>2.8+aa) discard;
+  vec3 col=texture(slide,screenUV+clamp(slope*12.,vec2(-3.),vec2(3.))/viewSize).rgb;
+  col-=chamber*(vec3(.037,.035,.034)+vec3(.11,.095,.08)*sediment);
+  vec3 pigment=mix(vec3(.45,.30,.137),vec3(.31,.40,.13),smoothstep(.21,.78,anatomy.z));
+  col=mix(col,pigment,clamp(chamber*(.63*gut*sediment*life.y+.48*chloroplast*sediment),0.,.84));
+  float glass=float(anatomy.w==1.), green=float(anatomy.w==2.), worm=float(anatomy.w==4.);
+  float textureStrength=1.-.46*glass-.45*worm;
+  col-=textureStrength*(vec3(.13,.12,.095)*lenses+vec3(.052,.052,.044)*core*darkCore);
+  if(glass>.5){
+    float valve=1.-smoothstep(.07,.56,abs(abs(axial-.5)-.22)*1.8+abs(across/anatomy.y)*.59);
+    col=mix(col,vec3(.52,.38,.18),.55*valve*chamber);
+    float ribs=.5+.5*cos(uv.x*3.1+.32*abs(across));
+    col-=vec3(.071)*ribs*chamber*clamp(abs(across)*.68,0.,1.);
+    col+=vec3(.064)*exp(-abs(across)*2.)*chamber;
+  }else if(green>.5){
+    float lobes=.5+.5*cos(axial*13.+.7*sin(uv.y*.26));
+    col=mix(col,vec3(.32,.45,.16),(.37+.32*lobes)*chamber*sediment);
+  }else if(worm>.5){
+    float lumen=exp(-pow((across-.09*anatomy.y*sin(axial*8.+life.x))/(.55+.053*anatomy.y),2.));
+    col=mix(col,vec3(.52,.39,.24),lumen*gut*.47);
+  }
+  float meal=feedingSite.z*exp(-dot(local-feedingSite.xy,local-feedingSite.xy)/max(1.5,anatomy.y*.6));
+  col=mix(col,vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
+  col+=vec3(.12)*core*(1.-darkCore)+vec3((grain-.51)*.19*chamber);
+  col+=vec3(clamp(dot(slope,vec2(-1.7,1.04)),-.19,.19))*.54;
+  col-=shell*vec3(.32,.33,.30);
+  col+=oblique*shell*vec3(.14,.14,.13)+exp(-abs(d-.79)/(.35+aa*.24))*vec3(.11,.12,.112);
+  col+=vec3(.012,-.002,-.012)*oblique*shell;
+  float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
+  pixel=vec4(clamp(col,0.,1.),coverage);
+}`
+
+class Tissue {
+  static open(canvas, fallback) {
+    const gl = canvas.getContext('webgl2', {
+      alpha: true,
+      antialias: false,
+      premultipliedAlpha: true,
+      depth: false,
+      stencil: false,
+    })
+    if (!gl) return null
+    let renderer
+    try {
+      renderer = new Tissue(gl)
+    } catch (error) {
+      console.warn('Tissue renderer unavailable', error)
+      return null
+    }
+    canvas.addEventListener('webglcontextlost', (event) => {
+      event.preventDefault()
+      fallback()
+    })
+    return renderer
+  }
+  constructor(gl) {
+    this.gl = gl
+    const program = gl.createProgram()
+    for (const [kind, source] of [
+      [gl.VERTEX_SHADER, tissueVertex],
+      [gl.FRAGMENT_SHADER, tissueFragment],
+    ]) {
+      const shader = gl.createShader(kind)
+      gl.shaderSource(shader, source)
+      gl.compileShader(shader)
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader))
+      gl.attachShader(program, shader)
+      gl.deleteShader(shader)
+    }
+    gl.linkProgram(program)
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program))
+    gl.useProgram(program)
+    this.u = {}
+    for (const name of [
+      'bounds',
+      'pose',
+      'viewSize',
+      'pieces',
+      'anatomy',
+      'life',
+      'startNode[0]',
+      'endNode[0]',
+      'slide',
+      'feedingSite',
+    ])
+      this.u[name] = gl.getUniformLocation(program, name)
+    const buffer = gl.createBuffer()
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer)
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW)
+    const attr = gl.getAttribLocation(program, 'corner')
+    gl.enableVertexAttribArray(attr)
+    gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
+    this.tex = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, this.tex)
+    for (const param of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+      gl.texParameteri(gl.TEXTURE_2D, param, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
+    gl.uniform1i(this.u.slide, 0)
+    gl.enable(gl.BLEND)
+    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    this.starts = new Float32Array(64)
+    this.ends = new Float32Array(64)
+  }
+  substrate(canvas) {
+    const gl = this.gl
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
+    gl.bindTexture(gl.TEXTURE_2D, this.tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, canvas)
+  }
+  draw(pond) {
+    const gl = this.gl,
+      u = this.u
+    gl.clearColor(0, 0, 0, 0)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.uniform2f(u.viewSize, pond.width, pond.height)
+    for (const c of pond.cells) {
+      let x0 = Infinity,
+        x1 = -Infinity,
+        y0 = Infinity,
+        y1 = -Infinity
+      for (let i = 0; i < c.nodeCount; i++) {
+        const b = c.nodes[i],
+          r = b.r + 4
+        x0 = Math.min(x0, b.x - r)
+        x1 = Math.max(x1, b.x + r)
+        y0 = Math.min(y0, b.y - r)
+        y1 = Math.max(y1, b.y + r)
+        if (!i) continue
+        const a = c.nodes[b.parent],
+          idx = (i - 1) * 4
+        const from = b.parent / (SPINE - 1),
+          to = i < SPINE ? i / (SPINE - 1) : from + 0.025
+        this.starts.set([a.x, a.y, a.r, from], idx)
+        this.ends.set([b.x, b.y, b.r, to], idx)
+      }
+      gl.uniform4fv(u['startNode[0]'], this.starts)
+      gl.uniform4fv(u['endNode[0]'], this.ends)
+      gl.uniform1i(u.pieces, c.nodeCount - 1)
+      gl.uniform4f(u.bounds, x0, y0, x1, y1)
+      const material = c.plan.glass ? 1 : c.plan.green ? 2 : c.plan.lobe ? 3 : c.plan.worm ? 4 : 0
+      gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, material)
+      const link = c.grip
+      if (link) {
+        const point = anchor(c, link.hunter === c ? link.from : link.to)
+        gl.uniform3f(u.feedingSite, point.x * c.cos + point.y * c.sin, point.y * c.cos - point.x * c.sin, 1)
+      } else gl.uniform3f(u.feedingSite, 0, 0, 0)
+      gl.uniform4f(
+        u.life,
+        c.pattern % 1349,
+        0.46 + (0.77 * c.energy) / c.reserve,
+        c.gait * 0.14,
+        (c.pattern % 79) / 79,
+      )
+      aroundEdges(c.x, c.y, c.bound + 5, pond.width, pond.height, (x, y) => {
+        gl.uniform4f(u.pose, x, y, c.cos, c.sin)
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+      })
+    }
+  }
+}
