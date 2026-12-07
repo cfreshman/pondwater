@@ -12,6 +12,7 @@ const phone = isPhoneScreen(
   navigator.maxTouchPoints,
   matchMedia('(pointer: coarse)').matches,
 )
+const phoneZoom = 1.25
 const forceWaterBear = new URLSearchParams(location.search).get('tardigrade') === '1'
 let pond,
   lastTime = null,
@@ -33,7 +34,9 @@ function isPhoneScreen(width, height, touches, coarse) {
 }
 function drawingRatio(width, height, dpr, phone) {
   const pixelBudget = phone ? 390000 : 2400000
-  return Math.min(dpr || 1, phone ? 1.2 : 2, Math.sqrt(pixelBudget / Math.max(1, width * height)))
+  const ratio = Math.min(dpr || 1, phone ? 1.2 : 2, Math.sqrt(pixelBudget / Math.max(1, width * height)))
+  // Keep the moving layers at the same raster density per unit of pond water.
+  return phone ? ratio / phoneZoom : ratio
 }
 function resizeMovingLayers() {
   const ratio = drawingRatio(logicalWidth, logicalHeight, devicePixelRatio, phone) * quality
@@ -55,7 +58,7 @@ function fit() {
   const key = [rect.width, rect.height, dpr].join(',')
   if (!rect.width || !rect.height || key === resizeKey) return
   resizeKey = key
-  const scale = Math.sqrt((rect.width * rect.height) / 560000),
+  const scale = Math.sqrt((rect.width * rect.height) / 560000) * (phone ? phoneZoom : 1),
     w = rect.width / scale,
     h = rect.height / scale
   if (!pond)

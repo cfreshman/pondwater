@@ -3,12 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#c5c9c4">
+  <meta name="theme-color" content="#000000">
   <title>pond water</title>
   <link rel="icon" href="data:,">
   <style>
-    html, body, main { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #c5c9c4; }
-    main { position: fixed; inset: 0; }
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+    main {
+      position: fixed;
+      inset: 0;
+      inset: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+      background: #c5c9c4;
+    }
     canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
   </style>
   <script defer src="mechanics.js"></script>

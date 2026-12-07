@@ -276,14 +276,17 @@ class Tissue {
           : 0
         gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, material)
         const link = c.grip
-        if (link) {
-          const point = anchor(c, link.hunter === c ? link.from : link.to)
+        if (link || c.gulp) {
+          const site = link ? (link.hunter === c ? link.from : link.to) : c.gulp.site
+          const point = anchor(c, site)
+          const travel = link ? 0 : clamp((pond.time - c.gulp.time) / 0.32, 0, 1)
+          const gut = c.nodes[4]
           gl.uniform4f(
             u.feedingSite,
-            point.x * c.cos + point.y * c.sin,
-            point.y * c.cos - point.x * c.sin,
-            link.feedingContact ? 1 : 0,
-            link.pumpPhase || 0,
+            (point.x * c.cos + point.y * c.sin) * (1 - travel) + gut.x * travel,
+            (point.y * c.cos - point.x * c.sin) * (1 - travel) + gut.y * travel,
+            link ? Number(link.feedingContact === true) : 1 - travel,
+            link ? link.pumpPhase || 0 : travel * TAU,
           )
         } else gl.uniform4f(u.feedingSite, 0, 0, 0, 0)
         gl.uniform4f(

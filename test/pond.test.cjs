@@ -382,3 +382,87 @@ test('a searching water bear has a fasting reserve and actively feeds in an unch
   }
   assert(intake >= 0.1, 'a free bear found, grasped and fed from prey')
 })
+
+test('one tardigrade swallows mouth-sized prey in one tick and pumps larger meals by volume', () => {
+  function meal(size) {
+    const p = new Pond(800, 700, 54)
+    const a = specimen(p, 'tardigrade', Math.PI / 2, 901)
+    const genes = { ...founderGenes(randomStream(902), 'ciliate'), size, breadth: 0.7, shell: 0.35 }
+    const b = p.spawn(genes, 400, 250, 0, 902, 32)
+    b.angle = 0
+    updateHull(b)
+    a.energy = a.reserve * 0.12
+    b.energy = b.reserve * 0.5
+    const before = a.energy,
+      preyEnergy = b.energy + 0.44 * b.reserve * b.health
+    const from = attach(a, 1, 0, 0, 1),
+      to = attach(b, 5, 0.5, 0, -1)
+    const mouth = anchor(a, from),
+      flank = anchor(b, to)
+    a.x = b.x + flank.x - mouth.x
+    a.y = b.y + flank.y - mouth.y
+    const grip = { hunter: a, prey: b, from, to, strain: 0, miss: 0, intake: 0 }
+    a.grip = b.grip = grip
+    a.mode = 'feeding'
+    a.target = b
+    p.cells = [a, b]
+    p.grips = [grip]
+    let ticks = 0
+    // Keep a sealed flank contact to measure handling time independently of pursuit and escape.
+    while (b.health > 0 && ticks < 3600) {
+      p.time += 1 / 30
+      if (b.ruptured) p.move(b, 1 / 30)
+      const held = p.grapple(grip, 1 / 30)
+      ticks++
+      if (!held) break
+    }
+    assert.equal(b.health, 0, 'the meal finished')
+    if (ticks === 1) {
+      assert.equal(b.energy, 0)
+      assert.equal(b.remains, 0)
+      assert(Array.from(b.tissue).every((v) => v === 0))
+      assert(Math.abs(a.energy - before - 0.82 * preyEnergy) < 1e-8)
+      assert.equal(a.grip, null)
+      assert.equal(b.grip, null)
+      p.step(1 / 30)
+      assert(!p.cells.includes(b) && !p.remnants.includes(b))
+    }
+    return ticks
+  }
+  const small = meal(0),
+    medium = meal(0.48),
+    large = meal(1)
+  assert.equal(small, 1)
+  assert(medium > 30)
+  assert(large > medium * 2.25)
+})
+
+test('a tiny organism outside a mouth seal cannot be swallowed', () => {
+  const p = new Pond(1000, 560, 42)
+  const a = specimen(p, 'tardigrade', 0, 901),
+    b = specimen(p, 'flagellate', 0, 902)
+  const from = attach(a, 1, 0, 1, 0),
+    to = attach(b, 5, 0.5, -1, 0)
+  b.x = a.x + a.length * 2
+  const grip = { hunter: a, prey: b, from, to, strain: 0, miss: 0, intake: 0 }
+  a.grip = b.grip = grip
+  const energy = a.energy,
+    reserve = b.energy
+  assert.equal(p.grapple(grip, 1 / 30), false)
+  assert.equal(a.energy, energy)
+  assert.equal(b.energy, reserve)
+  assert.equal(b.health, 1)
+})
+
+test('a sealed, slowly draining prey cell outlasts the decay time of an abandoned wound', () => {
+  const p = new Pond(1000, 560, 42)
+  const b = specimen(p, 'ciliate', 0, 902)
+  b.ruptured = true
+  b.unsealedTime = 0
+  b.grip = { prey: b, feedingContact: true }
+  for (let i = 0; i < 720; i++) p.move(b, 1 / 30)
+  assert(b.health > 0)
+  b.grip = null
+  for (let i = 0; i < 183; i++) p.move(b, 1 / 30)
+  assert.equal(b.health, 0)
+})

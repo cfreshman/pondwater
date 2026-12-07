@@ -144,6 +144,16 @@ function captureReach(c) {
 function macroHunter(c) {
   return c.plan.bear || (c.plan.worm && c.genes.jaw > 0.6) || (c.plan.slipper && c.genes.jaw > 0.82)
 }
+
+// Count pump strokes from the mouth's cross-section and the distance it can
+// draw material in one stroke. Long, thin prey must still pass lengthwise.
+function mouthfulsFor(hunter, length, width) {
+  const jaw = hunter.genes.jaw
+  const gape = hunter.width * ((hunter.plan.lobe ? 0.46 : hunter.plan.slipper ? 0.31 : 0.18) + 0.15 * jaw)
+  const stroke = hunter.length * (0.16 + 0.09 * jaw + (hunter.plan.lobe ? 0.1 : 0))
+  return Math.max(1, length / stroke) * Math.max(1, (width / gape) ** 2)
+}
+
 function preyInterior(prey, site) {
   const tip = prey.nodes[site.index],
     root = prey.nodes[tip.parent]
@@ -856,10 +866,10 @@ class Pond {
       c.vx = water.x
       c.vy = water.y
       c.spin = 0
-      c.ruptureAge += dt
+      c.unsealedTime = c.grip?.prey === c && c.grip.feedingContact ? 0 : c.unsealedTime + dt
       shapeCell(c, 0)
       updateHull(c)
-      if ((!c.grip && c.ruptureAge > 6) || c.ruptureAge > 18) {
+      if (c.unsealedTime > 6) {
         c.remains = c.health * c.reserve * TISSUE
         c.health = 0
       }
@@ -869,6 +879,7 @@ class Pond {
     this.grow(c)
     c.cooldown = Math.max(0, c.cooldown - dt)
     c.flash = Math.max(0, c.flash - dt)
+    if (c.gulp && this.time - c.gulp.time >= 0.32) c.gulp = null
     c.reverse = Math.max(0, c.reverse - dt)
     c.senseIn -= dt
     if (!c.grip && c.senseIn <= 0) {
@@ -997,7 +1008,12 @@ class Pond {
           : microPrey?.agents.find((f) => f.value > 0.012 && touchesFood(c, f, this)) ||
             this.food.find((f) => f.value > 0.01 && touchesFood(c, f, this))
       if (food) {
-        const eaten = Math.min(food.value, interval * (1.4 + 2.7 * c.genes.cilia))
+        const size = Math.sqrt(food.value)
+        const radius = food.aspect ? 0.65 * size : food.resting ? 1.1 + 0.65 * size : 0.5 + 0.64 * size
+        const length = 2 * radius * (food.aspect || (food.resting ? 1.16 : 1.18))
+        const width = 2 * radius * (food.aspect ? 1 : food.resting ? 0.87 : 0.69)
+        const strokes = mouthfulsFor(c, length, width)
+        const eaten = strokes === 1 ? food.value : food.value * Math.min(1, interval / strokes)
         food.value -= eaten
         c.energy = Math.min(c.reserve * 1.27, c.energy + eaten * this.digestion(c, food))
         c.flash = 0.33
@@ -1037,7 +1053,7 @@ class Pond {
       const influence = Math.max(0, 1 - Math.abs(i - center) / 1.1)
       available += influence * prey.tissue[i] * prey.weights[i]
     }
-    if (available <= 1e-7) return
+    if (available <= 1e-7) return 0
     const fraction = Math.min(1, amount / available)
     let wound = 0
     for (let i = lo; i <= hi; i++) {
@@ -1058,7 +1074,7 @@ class Pond {
     const ruptured = !prey.plan.worm && !prey.plan.bear && localStock < 0.47 - 0.11 * prey.genes.shell
     if (ruptured) {
       prey.ruptured = true
-      prey.ruptureAge = 0
+      prey.unsealedTime = 0
       prey.woundIndex = site.index
       prey.mode = 'ruptured'
     } else if (prey.health < 0.32) {
@@ -1073,7 +1089,7 @@ class Pond {
     const from = attach(a, i, s, nx, ny),
       to = attach(b, j, t, -nx, -ny)
     if (b.grip) {
-      this.consume(a, b, 0.029 * a.genes.jaw, to)
+      this.consume(a, b, (0.2 * a.genes.jaw) / mouthfulsFor(a, b.length, b.width), to)
       b.grip.strain += 0.38
       a.cooldown = 2
       return
@@ -1168,14 +1184,26 @@ class Pond {
     link.feedingContact = taking
     link.miss = taking ? 0 : link.miss + dt
     if (taking) {
-      link.pumpPhase = (link.pumpPhase || 0) + dt * (5.2 + 1.9 * a.genes.jaw)
+      const strokeAngle = dt * (5.2 + 1.9 * a.genes.jaw)
+      link.pumpPhase = (link.pumpPhase || 0) + strokeAngle
       link.strain +=
         (dt * (0.017 + 0.075 * d + 0.1 * b.cover * b.plan.lobe + 0.022 * Math.abs(b.spin - a.spin))) /
         leverage
-      const pump = b.ruptured
-        ? 0.13 + (0.17 * leverage) / (1 + leverage)
-        : 0.02 + (0.062 * leverage) / (0.85 + leverage)
-      link.intake = (link.intake || 0) + (this.consume(a, b, dt * pump, link.to) || 0)
+      const strokes = mouthfulsFor(a, b.length, b.width)
+      if (strokes === 1) {
+        const meal = b.energy + b.health * b.reserve * TISSUE
+        a.energy = Math.min(a.reserve * 1.27, a.energy + 0.82 * meal)
+        a.gulp = { site: link.from, time: this.time }
+        link.intake = (link.intake || 0) + b.health
+        b.tissue.fill(0)
+        b.health = 0
+        b.energy = 0
+        b.remains = 0
+      } else {
+        const yieldPerStroke = b.ruptured ? 1 : 0.42 / (0.8 + b.genes.shell)
+        const fraction = ((strokeAngle / TAU) * yieldPerStroke) / strokes
+        link.intake = (link.intake || 0) + this.consume(a, b, fraction, link.to)
+      }
     }
     if (
       fresh &&
