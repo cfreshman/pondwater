@@ -5,7 +5,7 @@ const { resolve } = require('node:path')
 const { compileFunction } = require('node:vm')
 
 // Load the same buildless scripts used by the offline page.
-const source = ['mechanics', 'microbes', 'water', 'frames', 'optics']
+const source = ['mechanics', 'microbes', 'plants', 'water', 'frames', 'optics']
   .map((name) => readFileSync(resolve(__dirname, '..', name + '.js'), 'utf8'))
   .join('\n')
 const {
@@ -26,9 +26,13 @@ const {
   SlideFrames,
   aroundEdges,
   sharesBoundary,
+  sampleBeds,
+  bedPoint,
+  bedImages,
+  plantDistance,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,aroundEdges,sharesBoundary}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -78,12 +82,25 @@ test('drops sample distinct communities, with every common form sometimes absent
 })
 
 test('neighboring bells can share a filament, and later hatchlings sample local lineages', () => {
-  const p = new Pond(1000, 560, 49)
-  const strand = p.beds.find((b) => b.kind === 'thread' && p.cells.filter((c) => c.stalk?.bed === b).length >= 2)
+  let p, strand
+  for (let seed = 0; seed < 80 && !strand; seed++) {
+    p = new Pond(1000, 560, seed)
+    strand = p.beds.find((b) => b.kind === 'thread' && p.cells.filter((c) => c.stalk?.bed === b).length >= 2)
+  }
   assert(strand)
   const anchored = p.cells.filter((c) => c.stalk?.bed === strand)
   assert(new Set(anchored.map((c) => c.stalk.x)).size > 1)
-  for (const c of anchored) assert.equal(p.sourceLineages[c.lineage].bed, strand)
+  for (const c of anchored) {
+    assert.equal(p.sourceLineages[c.lineage].bed, strand)
+    assert(plantDistance(strand.shape, c.stalk.localX, c.stalk.localY, 3) <= 0)
+  }
+  p.resize(490, 850)
+  for (const { stalk } of anchored) {
+    const { localX, localY } = stalk, co = Math.cos(strand.angle), si = Math.sin(strand.angle)
+    const x = strand.x + co * localX - si * localY, y = strand.y + si * localX + co * localY
+    assert(Math.abs(stalk.x - (x - p.width * Math.floor(x / p.width))) < 1e-8)
+    assert(Math.abs(stalk.y - (y - p.height * Math.floor(y / p.height))) < 1e-8)
+  }
   const arrivals = new Map()
   for (let i = 0; i < 500; i++) {
     p.food.length = 0
@@ -221,24 +238,98 @@ function crossedBounds(p) {
   )
 }
 
-test('patch samples can omit, repeat or cluster each plant form', () => {
+test('plant-rich drops have broad counts and sizes on both phone and desktop', () => {
   const kinds = ['branch', 'sheet', 'colonies', 'thread', 'diatoms']
-  const presence = new Map(kinds.map((k) => [k, 0]))
-  const loose = new Set()
-  let repeats = 0,
-    bare = 0
-  for (let seed = 0; seed < 120; seed++) {
-    const p = new Pond(1000, 560, seed)
-    const plants = p.beds.filter((b) => kinds.includes(b.kind)).map((b) => b.kind)
-    for (const k of new Set(plants)) presence.set(k, presence.get(k) + 1)
-    if (new Set(plants).size < plants.length) repeats++
-    if (!plants.length) bare++
-    loose.add(p.beds.filter((b) => b.loose).length)
-    p.step(1 / 30)
+  for (const [width, height] of [
+    [1000, 560],
+    [468, 766],
+  ]) {
+    const counts = [],
+      covers = [],
+      loose = new Set()
+    const present = new Map(kinds.map((k) => [k, 0]))
+    const extents = new Map(kinds.map((k) => [k, []]))
+    const parts = new Map(kinds.map((k) => [k, []]))
+    for (let seed = 0; seed < 256; seed++) {
+      const beds = sampleBeds(width, height, randomStream(seed))
+      const green = beds.filter((b) => b.kind !== 'floc' && b.kind !== 'diatoms' && b.kind !== 'fragment')
+      counts.push(green.length)
+      covers.push(green.reduce((n, b) => n + b.shape.area, 0) / (width * height))
+      loose.add(beds.filter((b) => b.loose).length)
+      for (const k of new Set(beds.map((b) => b.kind))) if (present.has(k)) present.set(k, present.get(k) + 1)
+      for (const b of beds) {
+        if (!parts.has(b.kind)) continue
+        extents.get(b.kind).push(b.extent)
+        const g = b.shape
+        parts
+          .get(b.kind)
+          .push(g.shoots ?? g.strands?.length ?? g.cells?.length ?? g.colonies?.length ?? g.shells.length)
+        const p = bedPoint(b, randomStream(seed + 92)),
+          dx = p.x - b.x,
+          dy = p.y - b.y
+        const co = Math.cos(b.angle),
+          si = Math.sin(b.angle)
+        assert(plantDistance(g, dx * co + dy * si, dy * co - dx * si, 2) <= 1e-7)
+      }
+    }
+    counts.sort((a, b) => a - b)
+    covers.sort((a, b) => a - b)
+    assert(counts[25] >= 4 && counts[128] >= 14 && counts[230] > 23)
+    assert(covers[128] > 0.075 && covers[240] > covers[24] * 2)
+    assert(loose.has(0) && Math.max(...loose) >= 4)
+    for (const k of kinds) {
+      assert(present.get(k) > 0 && present.get(k) < 256)
+      assert(Math.max(...extents.get(k)) > Math.min(...extents.get(k)) * 10)
+      assert(Math.min(...parts.get(k)) === 1)
+    }
+    assert(Math.max(...extents.get('thread')) > Math.min(width, height))
+    const branches = parts.get('branch').sort((a, b) => a - b)
+    assert(branches[Math.floor(branches.length / 2)] >= 4)
+    assert(Math.max(...parts.get('branch')) > 14 && Math.max(...parts.get('sheet')) > 100)
+    assert(Math.max(...parts.get('colonies')) >= 8 && Math.max(...parts.get('diatoms')) >= 15)
+    assert(Math.max(...parts.get('thread')) >= 4)
   }
-  for (const n of presence.values()) assert(n > 0 && n < 120)
-  assert(repeats > 0 && bare > 0)
-  assert.deepEqual([...loose].sort(), [0, 1, 2])
+})
+
+test('laterals begin at existing cross walls and can themselves branch', () => {
+  const key = (x, y) => Math.round(x * 1e6) + ',' + Math.round(y * 1e6)
+  let maxOrder = 0
+  for (let seed = 0; seed < 32; seed++) {
+    for (const b of sampleBeds(1000, 560, randomStream(seed)).filter((b) => b.kind === 'branch')) {
+      const tips = new Map(),
+        continued = new Set()
+      for (const [i, s] of b.shape.spans.entries()) {
+        const from = key(s.x, s.y),
+          to = key(s.x + s.dx, s.y + s.dy)
+        assert(i === 0 || tips.has(from))
+        const order = (tips.get(from) || 0) + Number(continued.has(from))
+        tips.set(to, order)
+        continued.add(from)
+        maxOrder = Math.max(maxOrder, order)
+      }
+    }
+  }
+  assert(maxOrder >= 2)
+})
+
+test('a long plant is drawn on every intersecting side of the periodic field', () => {
+  const b = { x: 50, y: 50, angle: 0, shape: { left: -125, right: 125, top: -4, bottom: 4 } }
+  const copies = () => {
+    const points = []
+    bedImages(b, 100, 100, 0, 0, 100, 100, (x, y) => points.push([x, y]))
+    return points
+  }
+  assert.deepEqual(copies(), [
+    [-50, 50],
+    [50, 50],
+    [150, 50],
+  ])
+  b.angle = Math.PI / 2
+  assert.deepEqual(copies(), [
+    [50, -50],
+    [50, 50],
+    [50, 150],
+  ])
 })
 
 test('the zoomed phone field retains microscopic detail at the same population density', () => {
@@ -705,7 +796,7 @@ test('amoebae stream continuously toward off-axis cues with simultaneous local a
 
 test('free amoebae capture living prey with their deforming surface', () => {
   let engulfed = false
-  for (const [width, height, seed] of [[1000, 560, 318], [468, 766, 42]]) {
+  for (const [width, height, seed] of [[1000, 560, 2], [468, 766, 10]]) {
     const p = new Pond(width, height, seed),
       grapple = p.grapple.bind(p)
     assert(p.cells.some((c) => c.membrane))

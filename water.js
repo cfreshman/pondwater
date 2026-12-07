@@ -361,75 +361,6 @@ function touchesFood(c, f, pond) {
   return false
 }
 
-// A slide is a sample of nearby substrate. Neighbouring plant fragments
-// often share an origin; no species is promised a place in a drop.
-function sampleBeds(width, height, random) {
-  const beds = []
-  const taxa = ['thread', 'branch', 'sheet', 'colonies', 'diatoms'].map((kind) => ({
-    kind,
-    weight: 0.08 + random() ** 2,
-  }))
-  const chooseTaxon = () => weightedSample(taxa, random).kind
-  const add = (kind, x, y, extent, angle, loose = false) =>
-    beds.push({
-      x: wrap(x, width),
-      y: wrap(y, height),
-      kind,
-      extent,
-      angle,
-      loose,
-      phase: random() * TAU,
-      chemistry: random(),
-      seed: Math.floor(random() * 2 ** 32),
-    })
-  const short = Math.min(width, height),
-    fertility = 0.38 + random() * 1.28
-  const patches = 1 + poisson(2.0 * fertility, random)
-  let projected = 0
-  for (let i = 0; i < patches; i++) {
-    const x = random() * width,
-      y = random() * height,
-      angle = random() * TAU,
-      resident = chooseTaxon()
-    const fragments = poisson(0.72 + fertility * random() * 1.3, random)
-    for (let j = 0; j < fragments; j++) {
-      const kind = random() < 0.75 ? resident : chooseTaxon()
-      const extent =
-        kind === 'thread'
-          ? short * (0.19 + 0.74 * random())
-          : kind === 'branch'
-          ? 67 + random() * 122
-          : kind === 'sheet'
-          ? 31 + random() * 58
-          : 25 + random() * 61
-      const area = kind === 'sheet' ? extent * extent * 0.27 : extent * (kind === 'branch' ? 8 : 5)
-      if (projected + area > width * height * 0.032) continue
-      projected += area
-      add(
-        kind,
-        x + (random() - random()) * short * 0.24,
-        y + (random() - random()) * short * 0.2,
-        extent,
-        angle + (random() - 0.5) * 1.2,
-      )
-    }
-  }
-  const deposits = poisson(1.1 + fertility * 1.25, random)
-  for (let i = 0; i < deposits; i++)
-    add('floc', random() * width, random() * height, 23 + random() * 68, random() * TAU)
-  const detached = Math.min(2, poisson(0.72 + random() * 0.75, random))
-  for (let i = 0; i < detached; i++)
-    add(
-      random() < 0.57 ? 'fragment' : 'floc',
-      random() * width,
-      random() * height,
-      19 + random() * 33,
-      random() * TAU,
-      true,
-    )
-  return beds
-}
-
 // Relative occurrence in open water, on vegetation and in sediment.
 const habitatAffinity = {
   worm:       { water: 0.25, plant: 0.75, sediment: 1.5 },
@@ -439,32 +370,6 @@ const habitatAffinity = {
   diatom:     { water: 0.55, plant: 1.3,  sediment: 1.15 },
   bell:       { water: 0.08, plant: 1.6,  sediment: 1.15 },
   desmid:     { water: 1.05, plant: 1.15, sediment: 0.5 },
-}
-
-function filamentProfile(length, random) {
-  const phase = random() * TAU,
-    period = 1.5 + random() * 2.7,
-    bow = (0.026 + random() * 0.062) * length
-  return { phase, bend: (t) => bow * (Math.sin(t * period + phase) + 0.21 * Math.sin(6 * t + phase * 0.7)) }
-}
-
-function bedPoint(bed, random) {
-  const e = bed.extent,
-    t = random()
-  let x = (t - 0.5) * e * 0.56,
-    y = (random() - 0.5) * e * 0.12
-  if (bed.kind === 'thread' || bed.kind === 'fragment') {
-    const layout = randomStream(bed.seed)
-    layout() // The strand's width precedes its bend in the specimen.
-    x = (t - 0.5) * e
-    y = filamentProfile(e, layout).bend(t)
-  } else if (bed.kind === 'branch') {
-    x = (-0.48 + t * 0.085) * e
-    y *= 0.24
-  }
-  const co = Math.cos(bed.angle),
-    si = Math.sin(bed.angle)
-  return { x: bed.x + x * co - y * si, y: bed.y + x * si + y * co }
 }
 
 class Pond {
@@ -652,15 +557,13 @@ class Pond {
     c.weights = Float64Array.from(c.nodes.slice(0, c.nodeCount), (n) => n.r * n.r)
     const total = c.weights.reduce((a, b) => a + b, 0)
     for (let i = 0; i < c.nodeCount; i++) c.weights[i] /= total
-    if (p.bell) this.settleBell(c, bed)
+    if (p.bell) this.settleBell(c, bed, x, y)
     this.cells.push(c)
     return c
   }
 
-  settleBell(c, bed) {
-    const x = c.x,
-      y = c.y,
-      length = c.adultLength * (0.7 + 0.85 * this.random())
+  settleBell(c, bed, x, y) {
+    const length = c.adultLength * (0.7 + 0.85 * this.random())
     c.stalk = {
       x: wrap(x, this.width),
       y: wrap(y, this.height),
@@ -669,9 +572,18 @@ class Pond {
       restAngle: c.angle,
       bed,
     }
+    if (bed) {
+      const dx = x - bed.x,
+        dy = y - bed.y,
+        co = Math.cos(bed.angle),
+        si = Math.sin(bed.angle)
+      c.stalk.localX = dx * co + dy * si
+      c.stalk.localY = dy * co - dx * si
+    }
     c.x = wrap(x + c.cos * (length + c.length * 0.46), this.width)
     c.y = wrap(y + c.sin * (length + c.length * 0.46), this.height)
   }
+
   holdBell(c, dt) {
     const stalk = c.stalk,
       base = c.nodes[SPINE - 1]
@@ -723,11 +635,10 @@ class Pond {
       this.addFood(r() * this.width, r() * this.height, 0.65 + r(), r())
       return
     }
-    const s = (r() - 0.5) * b.extent,
-      v = (r() - r()) * 23
+    const site = bedPoint(b, r)
     this.addFood(
-      b.x + s * Math.cos(b.angle) - v * Math.sin(b.angle),
-      b.y + s * Math.sin(b.angle) + v * Math.cos(b.angle),
+      site.x + (r() - r()) * 22,
+      site.y + (r() - r()) * 22,
       0.6 + 1.7 * r(),
       b.chemistry,
     )
@@ -739,9 +650,7 @@ class Pond {
     const donor = weightedSample(this.sourceLineages, r)
     const genes = inherit(donor.genes, r),
       plan = bodyPlan(genes)
-    const bed = donor.bed
-    const x = bed ? bed.x + (r() - r()) * bed.extent * 0.52 : r() * this.width
-    const y = bed ? bed.y + (r() - r()) * 25 : r() * this.height
+    const { x, y } = donor.bed ? bedPoint(donor.bed, r) : { x: r() * this.width, y: r() * this.height }
     this.food.push({
       x: wrap(x, this.width),
       y: wrap(y, this.height),
@@ -777,7 +686,8 @@ class Pond {
       if (!b.loose) continue
       const co = Math.cos(b.angle),
         si = Math.sin(b.angle),
-        half = b.extent * 0.36
+        half = Math.max(2, b.extent * 0.36)
+      const reach = Math.hypot(Math.max(-b.shape.left, b.shape.right), Math.max(-b.shape.top, b.shape.bottom))
       const end = this.fluid.sample(b.x + co * half, b.y + si * half, this.scratch)
       const ex = end.x,
         ey = end.y
@@ -789,20 +699,24 @@ class Pond {
         if (c.entry && !sharesBoundary(c, b, this)) continue
         const dx = offset(c.x - b.x, this.width),
           dy = offset(c.y - b.y, this.height)
-        if (Math.hypot(dx, dy) > half + c.bound + 3) continue
+        if (Math.hypot(dx, dy) > reach + c.bound) continue
         for (let i = 0; i < SPINE; i += 2) {
           const n = c.nodes[i],
             px = dx + n.wx,
             py = dy + n.wy
-          const along = clamp(px * co + py * si, -half, half),
-            sx = along * co - px,
-            sy = along * si - py
+          const lx = px * co + py * si,
+            ly = py * co - px * si
+          if (plantDistance(b.shape, lx, ly, n.r, this.scratch) >= n.r) continue
+          const bx = this.scratch.x * co - this.scratch.y * si,
+            by = this.scratch.x * si + this.scratch.y * co
+          const sx = bx - px,
+            sy = by - py
           const distance = Math.hypot(sx, sy)
-          if (distance > 0.001 && distance < n.r + 1.2) {
+          if (distance > 0.001) {
             const speed = clamp((c.vx * sx + c.vy * sy) / distance, 0, 13) * 0.2
             vx += (sx / distance) * speed
             vy += (sy / distance) * speed
-            spin += (((along * (co * sy - si * sx)) / distance) * speed) / (half * half)
+            spin += (((bx * sy - by * sx) / distance) * speed) / (half * half)
             break
           }
         }
@@ -815,26 +729,34 @@ class Pond {
       b.angle += rotation
       for (const c of this.cells)
         if (c.stalk?.bed === b) {
-          const ox = offset(c.stalk.x - b.x + dx, this.width),
-            oy = offset(c.stalk.y - b.y + dy, this.height)
-          c.stalk.x = wrap(b.x + ox * Math.cos(rotation) - oy * Math.sin(rotation), this.width)
-          c.stalk.y = wrap(b.y + ox * Math.sin(rotation) + oy * Math.cos(rotation), this.height)
+          const site = bedToWorld(b, c.stalk.localX, c.stalk.localY)
+          c.stalk.x = wrap(site.x, this.width)
+          c.stalk.y = wrap(site.y, this.height)
         }
     }
   }
   shelter(c) {
-    let nearest = Infinity
+    let nearest = 120
     for (const b of this.beds) {
-      const x = offset(c.x - b.x, this.width),
-        y = offset(c.y - b.y, this.height)
-      const co = Math.cos(b.angle),
-        si = Math.sin(b.angle)
-      const along = Math.max(0, Math.abs(x * co + y * si) - b.extent * 0.48),
-        cross = y * co - x * si
-      nearest = Math.min(nearest, along * along + cross * cross)
+      bedImages(
+        b,
+        this.width,
+        this.height,
+        c.x - nearest,
+        c.y - nearest,
+        c.x + nearest,
+        c.y + nearest,
+        (x, y, co, si) => {
+          const dx = c.x - x,
+            dy = c.y - y
+          nearest = Math.max(0, plantDistance(b.shape, dx * co + dy * si, dy * co - dx * si, nearest))
+        },
+      )
+      if (!nearest) break
     }
-    return 0.09 + 0.91 * Math.exp(-nearest / 1100)
+    return 0.09 + 0.91 * Math.exp((-nearest * nearest) / 1100)
   }
+
   appetite(a, b) {
     if (a.ruptured) return 0
     if (a.genes.jaw < 0.08 || a.energy >= a.reserve * 1.02) return 0
@@ -878,10 +800,10 @@ class Pond {
       }
     }
     if (next) {
-      const along = (r() - 0.5) * next.extent
+      const site = bedPoint(next, r)
       state.waypoint = {
-        x: wrap(next.x + along * Math.cos(next.angle), this.width),
-        y: wrap(next.y + along * Math.sin(next.angle), this.height),
+        x: wrap(site.x, this.width),
+        y: wrap(site.y, this.height),
       }
     } else {
       const angle = c.angle + (r() - 0.5) * 1.6
@@ -1375,8 +1297,9 @@ class Pond {
       c.splitIn = 0
       return 0
     }
-    const x = c.stalk ? c.stalk.x + nx * 3 : c.x + nx * c.width * 0.48
-    const y = c.stalk ? c.stalk.y + ny * 3 : c.y + ny * c.width * 0.48
+    const base = c.stalk?.bed ? bedToWorld(c.stalk.bed, c.stalk.localX, c.stalk.localY) : c.stalk
+    const x = base ? base.x + nx * 3 : c.x + nx * c.width * 0.48
+    const y = base ? base.y + ny * 3 : c.y + ny * c.width * 0.48
     const child = this.spawn(g, x, y, c.generation + 1, c.lineage, 0, plan, c.stalk?.bed)
     child.energy = available * 0.47
     c.energy = available * 0.51
@@ -1484,6 +1407,13 @@ class Pond {
       if (c.stalk) {
         c.stalk.x *= sx
         c.stalk.y *= sy
+        if (c.stalk.bed) {
+          const site = bedToWorld(c.stalk.bed, c.stalk.localX, c.stalk.localY)
+          c.x = wrap(c.x + site.x - c.stalk.x, w)
+          c.y = wrap(c.y + site.y - c.stalk.y, h)
+          c.stalk.x = wrap(site.x, w)
+          c.stalk.y = wrap(site.y, h)
+        }
       }
     for (const c of this.cells)
       if (c.feet)
