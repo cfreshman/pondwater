@@ -26,7 +26,7 @@ uniform vec4 startNode[34], endNode[34];
 uniform float visibility;
 uniform int pieces;
 uniform vec4 anatomy, life;
-uniform vec3 feedingSite;
+uniform vec4 feedingSite;
 float hash(vec2 p){
   vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
   q+=dot(q,q.yzx+33.33);
@@ -121,7 +121,9 @@ void main(){
     float channel=exp(-pow(across/(.42+.006*anatomy.x),2.));
     float front=1.-smoothstep(.125,.22,axial);
     col-=vec3(.17,.15,.11)*channel*front*chamber;
-    vec2 bulb=vec2((axial-.207)*11.8,across/(.106*anatomy.y));
+    col-=vec3(.08,.063,.041)*channel*front*feedingSite.z*(.5+.5*cos(axial*44.-feedingSite.w));
+    float contraction=1.+.14*feedingSite.z*sin(feedingSite.w);
+    vec2 bulb=vec2((axial-.207)*11.8,across/(.106*anatomy.y*contraction));
     col-=vec3(.11,.1,.078)*exp(-8.*abs(length(bulb)-.83))*chamber;
     float stylet=abs(across)-(.58+axial*anatomy.y*.61);
     col-=vec3(.113,.107,.091)*exp(-abs(stylet)*2.4)*front*chamber;
@@ -276,13 +278,14 @@ class Tissue {
         const link = c.grip
         if (link) {
           const point = anchor(c, link.hunter === c ? link.from : link.to)
-          gl.uniform3f(
+          gl.uniform4f(
             u.feedingSite,
             point.x * c.cos + point.y * c.sin,
             point.y * c.cos - point.x * c.sin,
             link.feedingContact ? 1 : 0,
+            link.pumpPhase || 0,
           )
-        } else gl.uniform3f(u.feedingSite, 0, 0, 0)
+        } else gl.uniform4f(u.feedingSite, 0, 0, 0, 0)
         gl.uniform4f(
           u.life,
           c.pattern % 1349,

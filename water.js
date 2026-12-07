@@ -74,16 +74,23 @@ function axial(c, index, t) {
 
 // A feeding organ belongs to the hunter. The edible surface is a separate
 // location on the prey. Both conditions must hold at the same contact.
-function mouthSide(c, index, t, nx, ny) {
+function mouthSide(c, index, t, nx, ny, holding = false) {
   if (c.plan.lobe) return true
   if (index >= SPINE) return false
   const u = axial(c, index, t),
     ahead = nx * c.cos + ny * c.sin
+  if (c.plan.bear) {
+    const tip = c.nodes[0],
+      neck = c.nodes[2],
+      dx = tip.wx - neck.wx,
+      dy = tip.wy - neck.wy
+    return u < 0.2 && (nx * dx + ny * dy) / Math.max(0.001, Math.hypot(dx, dy)) > (holding ? 0.26 : 0.44)
+  }
   if (c.plan.slipper) {
     const side = c.genes.markings < 0.5 ? -1 : 1
     return u > 0.12 && u < 0.47 && 0.57 * ahead + side * 0.82 * (ny * c.cos - nx * c.sin) > 0.44
   }
-  return (c.plan.worm || c.plan.flag || c.plan.bear) && u < 0.2 && ahead > 0.43
+  return (c.plan.worm || c.plan.flag) && u < 0.2 && ahead > 0.43
 }
 function edibleTrunk(c, index, t) {
   if (index >= SPINE) return false
@@ -146,13 +153,14 @@ function preyInterior(prey, site) {
   }
 }
 
-function contact(a, b, dx, dy) {
+function contact(a, b, dx, dy, resealing = false) {
   let best = null,
     mealA = null,
     mealB = null
   const reachA = captureReach(a),
     reachB = captureReach(b)
-  const tryA = !a.ruptured && !a.grip && !a.cooldown && a.genes.jaw > 0.08
+  const tryA =
+    !a.ruptured && (!a.grip || (resealing && a.grip.prey === b)) && !a.cooldown && a.genes.jaw > 0.08
   const tryB = !b.ruptured && !b.grip && !b.cooldown && b.genes.jaw > 0.08
   for (let i = 1; i < a.nodeCount; i++) {
     const end = a.nodes[i],
@@ -249,15 +257,26 @@ function correct(a, b, nx, ny, ax, ay, bx, by, distance, pond) {
 }
 
 function attach(c, index, t, nx, ny) {
-  return { index, t, x: nx * c.cos + ny * c.sin, y: ny * c.cos - nx * c.sin }
+  const b = c.nodes[index],
+    a = c.nodes[b.parent]
+  const dx = b.x - a.x,
+    dy = b.y - a.y,
+    length = Math.max(0.00001, Math.hypot(dx, dy))
+  const x = nx * c.cos + ny * c.sin,
+    y = ny * c.cos - nx * c.sin
+  return { index, t, along: (x * dx + y * dy) / length, across: (y * dx - x * dy) / length }
 }
 function anchor(c, site) {
   const b = c.nodes[site.index],
     a = c.nodes[b.parent],
-    t = site.t,
-    r = a.r + (b.r - a.r) * t
-  const x = a.x + (b.x - a.x) * t + site.x * r,
-    y = a.y + (b.y - a.y) * t + site.y * r
+    dx = b.x - a.x,
+    dy = b.y - a.y
+  const length = Math.max(0.00001, Math.hypot(dx, dy)),
+    r = a.r + (b.r - a.r) * site.t
+  // The contact normal turns with its particular section of the animal,
+  // even when that section bends relative to the rest of the body.
+  const x = a.x + dx * site.t + (r * (site.along * dx - site.across * dy)) / length
+  const y = a.y + dy * site.t + (r * (site.along * dy + site.across * dx)) / length
   return { x: x * c.cos - y * c.sin, y: x * c.sin + y * c.cos }
 }
 
@@ -489,6 +508,9 @@ class Pond {
       tail: Array.from({ length: p.flag ? 21 : 0 }, joint),
       elements: [],
       stalk: null,
+      bearState: p.bear
+        ? { neckX: 0, neckY: 0, waypoint: null, patch: null, searchUntil: 0, track: null, trackUntil: 0 }
+        : null,
       feet: p.bear
         ? Array.from({ length: 8 }, () => ({ planted: false, anchorX: null, anchorY: null }))
         : null,
@@ -715,6 +737,47 @@ class Pond {
     const d = c.genes.diet - f.chemistry
     return f.detritus ? 0.35 + 0.59 * c.genes.jaw : 0.22 + 0.75 * Math.exp(-8 * d * d)
   }
+  forageWaypoint(c) {
+    const state = c.bearState,
+      r = this.random,
+      old = state.waypoint
+    if (
+      old &&
+      state.searchUntil > this.time &&
+      Math.hypot(offset(old.x - c.x, this.width), offset(old.y - c.y, this.height)) > c.length * 0.2
+    )
+      return old
+    let next = null,
+      best = 0
+    for (const b of this.beds) {
+      const dx = offset(b.x - c.x, this.width),
+        dy = offset(b.y - c.y, this.height),
+        d = Math.hypot(dx, dy)
+      const foodCue = ((b.kind === 'floc' ? 1.5 : 1) * (0.8 + 0.35 * r())) / (1 + (d / (c.length * 1.9)) ** 2)
+      const score = foodCue * (b === state.patch ? 0.17 : 1)
+      if (score > best) {
+        best = score
+        next = b
+      }
+    }
+    if (next) {
+      const along = (r() - 0.5) * next.extent
+      state.waypoint = {
+        x: wrap(next.x + along * Math.cos(next.angle), this.width),
+        y: wrap(next.y + along * Math.sin(next.angle), this.height),
+      }
+    } else {
+      const angle = c.angle + (r() - 0.5) * 1.6
+      state.waypoint = {
+        x: wrap(c.x + c.length * 1.7 * Math.cos(angle), this.width),
+        y: wrap(c.y + c.length * 1.7 * Math.sin(angle), this.height),
+      }
+    }
+    state.patch = next
+    state.searchUntil = this.time + 16 + 14 * r()
+    return state.waypoint
+  }
+
   sense(c) {
     const previous = c.mode,
       oldTarget = c.target,
@@ -757,9 +820,17 @@ class Pond {
       c.crowding += (near * near * b.area) / (radius * radius)
       const facing = -(dx * b.cos + dy * b.sin) / distance
       const risk = b.grip ? 0 : this.appetite(b, c) * near ** 1.45 * (0.64 + 0.37 * facing)
-      const meal = c.cooldown
-        ? 0
-        : this.appetite(c, b) * near * (b === oldTarget ? 1.24 : 1) * (hunter ? 1.3 : 1)
+      const tracked = c.bearState?.track === b && this.time < c.bearState.trackUntil
+      let meal =
+        c.cooldown && !tracked
+          ? 0
+          : this.appetite(c, b) * near * (b === oldTarget ? 1.24 : 1) * (hunter ? 1.3 : 1)
+      if (c.plan.bear) {
+        // Prefer a reachable meal over chasing a fast swimmer's wake.
+        const receding = Math.max(0, (dx * b.vx + dy * b.vy) / distance)
+        const space = clamp((distance - c.bound - b.bound) / c.length, 0, 1)
+        meal *= (tracked ? 2.3 : 1.13) / (1 + space * (receding / (c.length * 0.22)) ** 2)
+      }
       if (risk > Math.max(score, 0.34) && risk > meal) {
         score = risk
         c.target = b
@@ -769,6 +840,10 @@ class Pond {
         c.target = b
         c.mode = 'hunting'
       }
+    }
+    if (c.plan.bear && c.mode === 'drifting' && c.energy < c.reserve * 0.9) {
+      c.target = this.forageWaypoint(c)
+      c.mode = 'foraging'
     }
     if (c.mode === 'fleeing' && previous !== 'fleeing' && c.plan.slipper) c.reverse = 0.46
   }
@@ -798,7 +873,7 @@ class Pond {
     c.senseIn -= dt
     if (!c.grip && c.senseIn <= 0) {
       this.sense(c)
-      c.senseIn = 0.3 + this.random() * 0.18
+      c.senseIn = (c.plan.bear && c.mode === 'hunting' ? 0.13 : 0.3) + this.random() * 0.15
     }
     const panic = c.mode === 'fleeing' || c.mode === 'struggling'
     c.stamina = clamp(c.stamina + dt * (panic ? -0.12 : 0.071), 0, 1)
@@ -828,19 +903,49 @@ class Pond {
     const effort = panic
       ? 1.1 + 0.87 * c.stamina
       : c.mode === 'hunting'
-      ? 1.2
+      ? c.plan.bear
+        ? 1.48
+        : 1.2
       : c.mode === 'feeding'
       ? 0.47
+      : c.mode === 'foraging'
+      ? 1.08
       : 0.77
     const rate =
       effort *
       (c.plan.flag
         ? 37 + 12 * c.genes.flagellum
         : c.plan.bear
-        ? 3.45 + 1.1 * c.genes.flagellum
+        ? 4.35 + 1.25 * c.genes.flagellum
         : 3 + 4.5 * c.plan.worm + 2.4 * c.genes.flagellum)
     // Resolve the nonreciprocal flagellar stroke within the outer clock.
     // Otherwise a fast beat aliases into an ineffective back-and-forth twitch.
+    if (c.bearState) {
+      const state = c.bearState,
+        link = c.grip
+      if (link?.hunter === c) {
+        const mouth = anchor(c, link.from),
+          wound = anchor(link.prey, link.to)
+        const dx = offset(link.prey.x + wound.x - c.x - mouth.x, this.width),
+          dy = offset(link.prey.y + wound.y - c.y - mouth.y, this.height)
+        if (Math.hypot(dx, dy) < c.length * 0.14) {
+          const follow = 1 - Math.exp(-dt * 13)
+          state.neckX = clamp(
+            state.neckX + follow * (dx * c.cos + dy * c.sin),
+            -c.length * 0.035,
+            c.length * 0.075,
+          )
+          state.neckY = clamp(
+            state.neckY + follow * (dy * c.cos - dx * c.sin),
+            -c.length * 0.065,
+            c.length * 0.065,
+          )
+        }
+      } else {
+        state.neckX *= Math.exp(-dt * 3.4)
+        state.neckY *= Math.exp(-dt * 3.4)
+      }
+    }
     const strokes = c.plan.flag ? Math.max(1, Math.ceil((dt * rate) / 0.39)) : 1
     const substep = dt / strokes
     for (let i = 0; i < strokes; i++) {
@@ -857,7 +962,9 @@ class Pond {
     if (c.stalk) this.holdBell(c, dt)
     const light = 0.85 + 0.15 * Math.cos((c.x / this.width) * TAU + this.time * 0.021)
     const gain = (0.013 * c.genes.light ** 2 * (1 - 0.58 * c.genes.shell) * light) / (1 + 6 * c.crowding)
-    const cost = 0.0031 + 0.0014 * effort ** 2 + 0.0016 * c.genes.jaw + 0.0011 * c.genes.size
+    const cost = c.plan.bear
+      ? 0.00029 + 0.0001 * effort ** 2 + 0.00004 * c.genes.size
+      : 0.0031 + 0.0014 * effort ** 2 + 0.0016 * c.genes.jaw + 0.0011 * c.genes.size
     c.energy = Math.min(c.reserve * 1.27, c.energy + dt * c.reserve * (gain - cost))
     if (c.energy > c.reserve * 0.3 && c.health < 1 && !c.grip) {
       const repair = Math.min(1 - c.health, dt * 0.009)
@@ -1021,16 +1128,29 @@ class Pond {
       cy = offset(core.y - a.y - pa.y, this.height)
     const cd = Math.max(0.01, Math.hypot(cx, cy)),
       contactGap = clamp(Math.min(a.width, b.width) * 0.135, 0.65, 2.8)
-    const aligned = mouthSide(a, link.from.index, link.from.t, cx / cd, cy / cd)
-    const fresh = edibleTrunk(b, link.to.index, link.to.t)
+    let aligned = mouthSide(a, link.from.index, link.from.t, cx / cd, cy / cd, a.plan.bear)
+    let fresh = edibleTrunk(b, link.to.index, link.to.t)
+    if (a.plan.bear && !fresh && b.health > 0 && !b.ruptured) {
+      const hits = contact(a, b, offset(b.x - a.x, this.width), offset(b.y - a.y, this.height), true)
+      const site = hits?.mealA
+      if (site) {
+        link.from = attach(a, site.i, site.s, site.nx, site.ny)
+        link.to = attach(b, site.j, site.t, -site.nx, -site.ny)
+        link.feedingContact = false
+        return true
+      }
+    }
     const leverage =
       ((0.5 + a.genes.jaw) * Math.sqrt((a.length * a.width) / (b.length * b.width))) /
       (0.66 + b.genes.shell * 0.66)
-    const stretchLimit = clamp(contactGap * (3.5 + Math.min(2, leverage)) + captureReach(a), 3.2, 13)
+    const stretchLimit = a.plan.bear
+      ? clamp(a.length * 0.105 + contactGap, 9, 22)
+      : clamp(contactGap * (3.5 + Math.min(2, leverage)) + captureReach(a), 3.2, 13)
     let gap = d
     // Resolve a loaded attachment before measuring feeding contact. A body
     // stroke can stretch the grip, but cannot feed across the transient gap.
-    if (aligned && fresh && d > 0.001 && d < stretchLimit) {
+    const canHold = aligned || (a.plan.bear && link.miss < 0.3 && (cx * a.cos + cy * a.sin) / cd > 0.08)
+    if (canHold && fresh && d > 0.001 && d < stretchLimit) {
       correct(a, b, dx / d, dy / d, pa.x, pa.y, pb.x, pb.y, -d * 0.92, this)
       const restoredA = anchor(a, link.from),
         restoredB = anchor(b, link.to)
@@ -1038,11 +1158,17 @@ class Pond {
         offset(b.x + restoredB.x - a.x - restoredA.x, this.width),
         offset(b.y + restoredB.y - a.y - restoredA.y, this.height),
       )
+      const interior = preyInterior(b, link.to)
+      const rx = offset(interior.x - a.x - restoredA.x, this.width),
+        ry = offset(interior.y - a.y - restoredA.y, this.height)
+      const rd = Math.max(0.001, Math.hypot(rx, ry))
+      aligned = mouthSide(a, link.from.index, link.from.t, rx / rd, ry / rd, a.plan.bear)
     }
     const taking = aligned && fresh && gap <= contactGap && a.health > 0 && b.health > 0
     link.feedingContact = taking
     link.miss = taking ? 0 : link.miss + dt
     if (taking) {
+      link.pumpPhase = (link.pumpPhase || 0) + dt * (5.2 + 1.9 * a.genes.jaw)
       link.strain +=
         (dt * (0.017 + 0.075 * d + 0.1 * b.cover * b.plan.lobe + 0.022 * Math.abs(b.spin - a.spin))) /
         leverage
@@ -1056,7 +1182,7 @@ class Pond {
       a.health > 0 &&
       b.health > 0 &&
       link.strain < 1 &&
-      link.miss < (aligned ? 0.17 : 0.1) &&
+      link.miss < (a.plan.bear ? (canHold ? 0.8 : 0.18) : aligned ? 0.17 : 0.1) &&
       d < stretchLimit &&
       a.energy < a.reserve * 1.14
     )
@@ -1067,6 +1193,15 @@ class Pond {
       c.mode = 'drifting'
       c.cooldown = 3
       c.senseIn = 0
+    }
+    if (a.plan.bear && a.health > 0 && b.health > 0 && a.energy < a.reserve * 0.99) {
+      // A broken seal is not amnesia. Keep pursuing the injured animal
+      // while it remains locally detectable, then resume the patch search.
+      a.target = b
+      a.mode = 'hunting'
+      a.cooldown = 0.23
+      a.bearState.track = b
+      a.bearState.trackUntil = this.time + 8.5
     }
     b.reverse = 0.46 * b.plan.slipper
     return false

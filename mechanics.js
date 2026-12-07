@@ -205,9 +205,12 @@ function placeBearFeet(c, dt) {
       first = SPINE + 3 * i
     const rootX = base.x,
       rootY = base.y + side * base.r * 0.78
-    const stride = L * 0.068 * (1 - side * c.steer * 0.6) * (c.grip?.hunter === c ? 0.33 : 1)
-    const footX = rootX + L * -0.027 + stride * sweep
-    const footY = rootY + side * L * (0.104 - lift * 0.033)
+    const braced = c.grip?.hunter === c ? 0.26 : 1
+    const yawStep = 0.22 * c.steer * braced
+    const stride = L * 0.068 * (1 - 0.32 * Math.abs(c.steer)) * braced
+    const footX = rootX - L * 0.027 + clamp(stride - yawStep * rootY, -L * 0.072, L * 0.092) * sweep
+    const footY =
+      rootY + side * L * (0.104 - lift * 0.033) + clamp(yawStep * rootX, -L * 0.057, L * 0.057) * sweep
     place(c.nodes[first], rootX, rootY, L * 0.044, parent, dt)
     place(
       c.nodes[first + 1],
@@ -277,7 +280,15 @@ function shapeCell(c, dt) {
       radius = R * (0.2 * (1 - bulge) + bulge ** 0.4 * (1 - 0.74 * Math.exp(-((u - 0.5) ** 2) * 105)))
     if (p.slipper) y += step * 0.06 * Math.sin(u * Math.PI)
     const division = 1 - 0.54 * clamp(c.splitIn / 3, 0, 1) * Math.exp(-100 * (u - 0.5) ** 2)
-    place(c.nodes[i], x, y, Math.max(0.4, radius * division), i - 1, dt)
+    const neckInfluence = p.bear ? Math.max(0, 1 - u / 0.3) ** 2 : 0
+    place(
+      c.nodes[i],
+      x + neckInfluence * (c.bearState?.neckX || 0),
+      y + neckInfluence * (c.bearState?.neckY || 0),
+      Math.max(0.4, radius * division),
+      i - 1,
+      dt,
+    )
   }
   const branches = p.lobe ? 4 + Math.round(g.taper * 2) : 0
   c.nodeCount = SPINE + branches

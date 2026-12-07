@@ -31,7 +31,7 @@ const {
 function specimen(pond, form, heading, lineage) {
   const genes = founderGenes(randomStream(260 + lineage), form)
   genes.size = 0.55
-  genes.jaw = form === 'worm' ? 0.99 : 0
+  genes.jaw = form === 'worm' || form === 'tardigrade' ? 0.99 : 0
   const c = pond.spawn(genes, 400, 250, 0, lineage, 32)
   c.angle = heading
   shapeCell(c, 0)
@@ -322,4 +322,63 @@ test('resting stages can replenish a depleted field or be eaten before hatching'
     assert.equal(p.cells.length, 1)
     assert.equal(damaged.resting, null)
   }
+})
+
+test('a tardigrade follows a shifting prey surface and remembers a genuine escape', () => {
+  const p = new Pond(1000, 560, 21, { phone: true })
+  const a = specimen(p, 'tardigrade', Math.PI / 2, 801),
+    b = specimen(p, 'ciliate', 0, 802)
+  const from = attach(a, 1, 0, 0, 1),
+    to = attach(b, 5, 0.5, 0, -1)
+  const mouth = anchor(a, from),
+    preySite = anchor(b, to)
+  a.x = b.x + preySite.x - mouth.x
+  a.y = b.y + preySite.y - mouth.y
+  const link = { hunter: a, prey: b, from, to, strain: 0, miss: 0, intake: 0 }
+  a.grip = b.grip = link
+  a.mode = 'feeding'
+  a.target = b
+  assert(p.grapple(link, 1 / 30))
+  const before = b.health
+  b.x += 3.2
+  b.y += 1.6
+  b.angle += 0.17
+  updateHull(b)
+  for (let i = 0; i < 8; i++) {
+    p.move(a, 1 / 30)
+    assert(p.grapple(link, 1 / 30), 'small movement kept the same attachment')
+  }
+  assert(b.health < before && a.grip === link && a.target === b)
+  b.x += a.length * 0.85
+  const remaining = b.health
+  assert.equal(p.grapple(link, 1 / 30), false)
+  assert.equal(b.health, remaining)
+  assert.equal(a.target, b)
+  assert.equal(a.mode, 'hunting')
+  assert.equal(a.grip, null)
+})
+
+test('a searching water bear has a fasting reserve and actively feeds in an unchoreographed drop', () => {
+  const isolated = new Pond(900, 620, 318, { phone: true, tardigrade: true })
+  const bear = isolated.cells.find((c) => c.plan.bear)
+  isolated.cells = [bear]
+  isolated.food = []
+  bear.energy = bear.reserve * 0.6
+  const initial = bear.energy
+  for (let i = 0; i < 9000; i++) {
+    isolated.time += 1 / 30
+    isolated.move(bear, 1 / 30)
+    isolated.fluid.step(1 / 30)
+  }
+  const loss = (initial - bear.energy) / bear.reserve
+  assert(loss > 0.04 && loss < 0.23, 'bounded, nonzero five-minute fasting cost')
+  assert(bear.health > 0.99 && bear.mode === 'foraging')
+  const p = new Pond(1000, 560, 318, { phone: true, tardigrade: true }),
+    watch = p.cells.find((c) => c.plan.bear)
+  let intake = 0
+  for (let i = 0; i < 7200 && intake < 0.1; i++) {
+    p.step(1 / 30)
+    if (watch.grip?.hunter === watch) intake = Math.max(intake, watch.grip.intake)
+  }
+  assert(intake >= 0.1, 'a free bear found, grasped and fed from prey')
 })
