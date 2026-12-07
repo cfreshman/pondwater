@@ -15,7 +15,7 @@ class MicrobialWater {
     }
     for (let i = 0; i < 242; i++) {
       const b = pond.beds[Math.floor(r() * pond.beds.length)]
-      const near = r() < 0.56
+      const near = b && r() < 0.56
       const x = near ? b.x + (r() - r()) * 85 : r() * pond.width
       const y = near ? b.y + (r() - r()) * 66 : r() * pond.height
       this.agents.push(this.found(pond, x, y))
@@ -70,8 +70,8 @@ class MicrobialWater {
     for (let j = 0; j < f.ny; j++)
       for (let i = 0; i < f.nx; i++) {
         const k = j * f.nx + i,
-          right = f.index(i + 1, j),
-          down = f.index(i, j + 1)
+          right = f.right[k],
+          down = f.down[k]
         const vx = clamp(((f.u[k] + f.u[right]) * 0.5 * dt) / f.dx, -0.18, 0.18)
         const vy = clamp(((f.v[k] + f.v[down]) * 0.5 * dt) / f.dy, -0.18, 0.18)
         const qx =

@@ -10,6 +10,18 @@ class Fluid {
     this.dy = h / this.ny
     this.size = this.nx * this.ny
     for (const k of ['u', 'v', 'du', 'dv', 'p', 'q', 'div']) this[k] = new Float32Array(this.size)
+    this.left = new Int32Array(this.size)
+    this.right = new Int32Array(this.size)
+    this.up = new Int32Array(this.size)
+    this.down = new Int32Array(this.size)
+    for (let j = 0; j < this.ny; j++)
+      for (let i = 0; i < this.nx; i++) {
+        const k = j * this.nx + i
+        this.left[k] = this.index(i - 1, j)
+        this.right[k] = this.index(i + 1, j)
+        this.up[k] = this.index(i, j - 1)
+        this.down[k] = this.index(i, j + 1)
+      }
     this.clock = 0
   }
 
@@ -25,9 +37,9 @@ class Fluid {
     const sx = gx - i,
       sy = gy - j
     const a = this.index(i, j),
-      b = this.index(i + 1, j)
-    const c = this.index(i, j + 1),
-      d = this.index(i + 1, j + 1)
+      b = this.right[a]
+    const c = this.down[a],
+      d = this.right[c]
     out.x = (1 - sy) * ((1 - sx) * this.u[a] + sx * this.u[b]) + sy * ((1 - sx) * this.u[c] + sx * this.u[d])
     out.y = (1 - sy) * ((1 - sx) * this.v[a] + sx * this.v[b]) + sy * ((1 - sx) * this.v[c] + sx * this.v[d])
     return out
@@ -40,13 +52,22 @@ class Fluid {
       j = Math.floor(gy),
       sx = gx - i,
       sy = gy - j
-    for (let b = 0; b < 2; b++)
-      for (let a = 0; a < 2; a++) {
-        const k = this.index(i + a, j + b)
-        const weight = (a ? sx : 1 - sx) * (b ? sy : 1 - sy)
-        this.u[k] += weight * fx
-        this.v[k] += weight * fy
-      }
+    const a = this.index(i, j),
+      b = this.right[a],
+      c = this.down[a],
+      d = this.right[c]
+    const wa = (1 - sx) * (1 - sy),
+      wb = sx * (1 - sy),
+      wc = (1 - sx) * sy,
+      wd = sx * sy
+    this.u[a] += wa * fx
+    this.u[b] += wb * fx
+    this.u[c] += wc * fx
+    this.u[d] += wd * fx
+    this.v[a] += wa * fy
+    this.v[b] += wb * fy
+    this.v[c] += wc * fy
+    this.v[d] += wd * fy
   }
 
   step(dt) {
@@ -64,10 +85,10 @@ class Fluid {
     for (let j = 0; j < ny; j++)
       for (let i = 0; i < nx; i++) {
         const k = j * nx + i,
-          l = this.index(i - 1, j),
-          r = this.index(i + 1, j)
-        const t = this.index(i, j - 1),
-          b = this.index(i, j + 1)
+          l = this.left[k],
+          r = this.right[k]
+        const t = this.up[k],
+          b = this.down[k]
         this.du[k] =
           drag *
           (this.u[k] * (1 - 2 * ax - 2 * ay) + ax * (this.u[l] + this.u[r]) + ay * (this.u[t] + this.u[b]))
@@ -78,9 +99,7 @@ class Fluid {
     for (let j = 0; j < ny; j++)
       for (let i = 0; i < nx; i++) {
         const k = j * nx + i
-        this.div[k] =
-          (this.du[k] - this.du[this.index(i - 1, j)]) / hx +
-          (this.dv[k] - this.dv[this.index(i, j - 1)]) / hy
+        this.div[k] = (this.du[k] - this.du[this.left[k]]) / hx + (this.dv[k] - this.dv[this.up[k]]) / hy
       }
     this.p.fill(0)
     const ix = 1 / (hx * hx),
@@ -90,8 +109,8 @@ class Fluid {
         for (let i = 0; i < nx; i++) {
           const k = j * nx + i
           this.q[k] =
-            (ix * (this.p[this.index(i - 1, j)] + this.p[this.index(i + 1, j)]) +
-              iy * (this.p[this.index(i, j - 1)] + this.p[this.index(i, j + 1)]) -
+            (ix * (this.p[this.left[k]] + this.p[this.right[k]]) +
+              iy * (this.p[this.up[k]] + this.p[this.down[k]]) -
               this.div[k]) /
             (2 * (ix + iy))
         }
@@ -102,8 +121,8 @@ class Fluid {
     for (let j = 0; j < ny; j++)
       for (let i = 0; i < nx; i++) {
         const k = j * nx + i
-        this.u[k] = this.du[k] - (this.p[this.index(i + 1, j)] - this.p[k]) / hx
-        this.v[k] = this.dv[k] - (this.p[this.index(i, j + 1)] - this.p[k]) / hy
+        this.u[k] = this.du[k] - (this.p[this.right[k]] - this.p[k]) / hx
+        this.v[k] = this.dv[k] - (this.p[this.down[k]] - this.p[k]) / hy
       }
   }
 }
@@ -129,10 +148,12 @@ function bodyPlan(g) {
     bell: [18 + 22 * g.size, 0.54 + 0.22 * g.breadth],
     desmid: [13 + 21 * g.size, 0.65 + 0.22 * g.breadth],
   }
-  const [length, breadth] = dimensions[g.form]
+  const bear = g.form === 'tardigrade'
+  const [length, breadth] = bear ? [141 + 52 * g.size, 0.29 + 0.092 * g.breadth] : dimensions[g.form]
   const area = length * length * breadth * 0.76
   return {
     worm,
+    bear,
     flag,
     slipper,
     lobe,
@@ -148,7 +169,7 @@ function bodyPlan(g) {
 }
 
 const SPINE = 11
-const MAX_NODES = 17
+const MAX_NODES = SPINE + 8 * 3
 function joint() {
   return { x: 0, y: 0, z: 0, r: 0, parent: -1, vx: 0, vy: 0, vz: 0 }
 }
@@ -163,6 +184,49 @@ function place(node, x, y, r, parent, dt, z = 0) {
   node.parent = parent
 }
 
+// Interlimb coordination reference: https://doi.org/10.1073/pnas.2107289118
+// Four matching pairs of soft lobopods. Toes
+// sweep rearward during stance and lift on their shorter return stroke.
+function placeBearFeet(c, dt) {
+  const roots = [2, 4, 6, 8],
+    L = c.length
+  for (let i = 0; i < 8; i++) {
+    const leg = c.feet[i],
+      pair = Math.floor(i / 2),
+      side = i % 2 ? 1 : -1
+    const u = wrap(c.gait / TAU + pair * 0.34 + (side > 0 ? 0.5 : 0), 1)
+    const duty = 0.64
+    leg.planted = u < duty
+    const swing = clamp((u - duty) / (1 - duty), 0, 1),
+      lift = Math.sin(Math.PI * swing) ** 2
+    const sweep = leg.planted ? 1 - (2 * u) / duty : -Math.cos(Math.PI * swing)
+    const parent = roots[pair],
+      base = c.nodes[parent],
+      first = SPINE + 3 * i
+    const rootX = base.x,
+      rootY = base.y + side * base.r * 0.78
+    const stride = L * 0.068 * (1 - side * c.steer * 0.6) * (c.grip?.hunter === c ? 0.33 : 1)
+    const footX = rootX + L * -0.027 + stride * sweep
+    const footY = rootY + side * L * (0.104 - lift * 0.033)
+    place(c.nodes[first], rootX, rootY, L * 0.044, parent, dt)
+    place(
+      c.nodes[first + 1],
+      rootX + (footX - rootX) * 0.47 + L * 0.018 * lift,
+      rootY + side * L * (0.067 - 0.025 * lift),
+      L * 0.035,
+      first,
+      dt,
+    )
+    place(c.nodes[first + 2], footX, footY, L * 0.017, first + 1, dt)
+    leg.tip = first + 2
+    if (!leg.planted) {
+      leg.anchorX = null
+      leg.anchorY = null
+    }
+  }
+  c.nodeCount = MAX_NODES
+}
+
 // Local, deforming tissue. The same joints supply the optical surface,
 // resistance elements, collision hull and attachment sites.
 function shapeCell(c, dt) {
@@ -172,15 +236,18 @@ function shapeCell(c, dt) {
     R = c.width * 0.5
   const phase = c.gait,
     steer = c.steer
-  const head = R * (p.worm ? 0.18 : p.flag ? 0.41 : p.slipper ? 0.69 : p.bell ? 0.81 : p.lobe ? 0.64 : 0.1)
-  const tail = R * (p.worm ? 0.055 : p.green ? 0.26 : p.lobe ? 0.66 : p.slipper ? 0.36 : 0.1)
+  const head =
+    R *
+    (p.bear ? 0.28 : p.worm ? 0.18 : p.flag ? 0.41 : p.slipper ? 0.69 : p.bell ? 0.81 : p.lobe ? 0.64 : 0.1)
+  const tail = R * (p.bear ? 0.54 : p.worm ? 0.055 : p.green ? 0.26 : p.lobe ? 0.66 : p.slipper ? 0.36 : 0.1)
   let x = L * 0.5 - head,
     y = 0
   const step = (L - head - tail) / (SPINE - 1)
   const rigid = p.glass || p.green || p.bell
   const bodyPhase = p.flag ? c.phase + 0.78 * c.age : phase
+  const gripping = c.grip?.hunter === c
   const amplitude = p.worm
-    ? 0.62 + 0.45 * g.flagellum
+    ? (0.62 + 0.45 * g.flagellum) * (gripping ? 0.27 : 1)
     : p.flag
     ? 0.015 + 0.024 * g.taper
     : p.slipper
@@ -192,13 +259,19 @@ function shapeCell(c, dt) {
       const bend = rigid
         ? 0
         : amplitude * Math.sin(bodyPhase - u * (p.worm ? 6.7 + 2 * g.taper : 4.5)) +
-          u * (0.23 * steer - c.flex) * (p.flag ? 0.012 : p.worm ? 1 : 0.32) +
+          u * ((p.worm ? -1.04 : 0.23) * steer - c.flex) * (p.flag ? 0.012 : p.worm ? 1 : 0.32) +
           (p.slipper ? 0.23 : 0) * Math.sin(u * Math.PI)
       x -= step * Math.cos(bend)
       y -= step * Math.sin(bend)
     }
     const bulge = Math.sin(u * Math.PI)
     let radius = head * (1 - u) + tail * u + (R - (head + tail) * 0.5) * bulge ** (p.glass ? 0.9 : 0.66)
+    if (p.bear) {
+      const collar = 1 - 0.12 * (0.5 + 0.5 * Math.cos((u - 0.045) * TAU * 4.1)) ** 3
+      const shoulders = 0.52 + 0.48 * Math.sin(Math.PI * u) ** 0.49
+      radius = R * collar * shoulders * (0.52 + 0.48 * Math.min(1, u / 0.18))
+      y += step * 0.023 * Math.sin(phase - u * 6)
+    }
     if (p.bell) radius = R * (0.14 + 0.68 * (1 - u) + 0.26 * Math.exp(-((u - 0.13) ** 2) * 100))
     if (p.green)
       radius = R * (0.2 * (1 - bulge) + bulge ** 0.4 * (1 - 0.74 * Math.exp(-((u - 0.5) ** 2) * 105)))
@@ -222,6 +295,7 @@ function shapeCell(c, dt) {
       dt,
     )
   }
+  if (p.bear) placeBearFeet(c, dt)
   if (c.tissue) for (let i = 0; i < c.nodeCount; i++) c.nodes[i].r *= 0.29 + 0.71 * Math.sqrt(c.tissue[i])
   if (!p.flag) return
   const flagLength = L * (1.08 + 0.57 * g.flagellum)
@@ -291,7 +365,16 @@ function swim(c, fluid, effort, dt) {
     by += sy
     bt += x * sy - y * sx
     const e = c.elements[count++] || (c.elements[count - 1] = {})
-    Object.assign(e, { x, y, wx, wy, kx, kxy, ky, sx, sy, anchored })
+    e.x = x
+    e.y = y
+    e.wx = wx
+    e.wy = wy
+    e.kx = kx
+    e.kxy = kxy
+    e.ky = ky
+    e.sx = sx
+    e.sy = sy
+    e.anchored = anchored
   }
   function strip(a, b, body) {
     const dx = b.x - a.x,
@@ -331,6 +414,36 @@ function swim(c, fluid, effort, dt) {
   }
   for (let i = 1; i < c.nodeCount; i++) strip(c.nodes[c.nodes[i].parent], c.nodes[i], true)
   if (p.flag) for (let i = 1; i < c.tail.length; i++) strip(c.tail[i - 1], c.tail[i], false)
+  if (c.feet)
+    for (const leg of c.feet) {
+      if (!leg.planted) continue
+      const foot = c.nodes[leg.tip],
+        wx = c.x + foot.x * c.cos - foot.y * c.sin,
+        wy = c.y + foot.x * c.sin + foot.y * c.cos
+      if (leg.anchorX === null) {
+        leg.anchorX = wx
+        leg.anchorY = wy
+      }
+      const dx = offset(leg.anchorX - wx, fluid.dx * fluid.nx),
+        dy = offset(leg.anchorY - wy, fluid.dy * fluid.ny)
+      const errorX = clamp(dx * c.cos + dy * c.sin, -5, 5),
+        errorY = clamp(dy * c.cos - dx * c.sin, -5, 5)
+      // Planted feet resist slip against the glass or debris. The resulting
+      // forces and moments enter the same balance as the surrounding fluid.
+      element(
+        foot.x,
+        foot.y,
+        foot.vx - 6 * errorX,
+        foot.vy - 6 * errorY,
+        1,
+        0,
+        c.length * (0.34 + 1.65 * c.cover),
+        0,
+        0,
+        1,
+        1,
+      )
+    }
   const det = Math.max(1e-7, xx * yy - xy * xy)
   const ux = (yy * bx - xy * by) / det,
     uy = (xx * by - xy * bx) / det

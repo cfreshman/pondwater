@@ -424,6 +424,42 @@ function appendages(ctx, c, x, y, pond) {
   ctx.translate(x, y)
   ctx.rotate(c.angle)
   ctx.lineCap = 'round'
+  if (c.feet) {
+    // Short, paired recurved claws at the distal end of each lobopod.
+    for (let i = 0; i < 8; i++) {
+      const foot = c.feet[i],
+        tip = c.nodes[foot.tip],
+        shin = c.nodes[foot.tip - 1]
+      const heading = Math.atan2(tip.y - shin.y, tip.x - shin.x),
+        len = c.length * 0.039
+      ctx.save()
+      ctx.translate(tip.x, tip.y)
+      ctx.rotate(heading)
+      for (const side of [-1, 1]) {
+        const y0 = side * tip.r * 0.52,
+          y1 = side * tip.r * 0.76
+        ctx.beginPath()
+        ctx.moveTo(0, y0 - tip.r * 0.22)
+        ctx.bezierCurveTo(
+          len * 0.4,
+          y1 - tip.r * 0.26,
+          len * 1.06,
+          y1 + side * tip.r * 0.27,
+          len * 0.89,
+          y1 + side * tip.r * 1.24,
+        )
+        ctx.quadraticCurveTo(len * 0.72, y1 + side * tip.r * 0.33, len * 0.34, y1)
+        ctx.lineTo(len * 0.55, y1 + side * tip.r * 0.83)
+        ctx.quadraticCurveTo(len * 0.28, y1 + side * tip.r * 0.19, 0, y0 + tip.r * 0.26)
+        ctx.fillStyle = 'rgba(170,155,113,.44)'
+        ctx.fill()
+        ctx.strokeStyle = 'rgba(68,65,53,.73)'
+        ctx.lineWidth = 0.52
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+  }
   if (c.plan.flag) {
     ctx.beginPath()
     for (let i = 0; i < c.tail.length; i++) {
@@ -524,6 +560,24 @@ function appendages(ctx, c, x, y, pond) {
   ctx.restore()
 }
 
+const grainPatterns = new WeakMap()
+function grainsFor(c) {
+  let groups = grainPatterns.get(c)
+  if (groups) return groups
+  groups = [[], []]
+  const rng = randomStream(c.pattern),
+    count = Math.min(550, Math.round(c.area * 0.115))
+  for (let j = 0; j < count; j++) {
+    const axial = rng() * (SPINE - 1),
+      i = Math.floor(axial),
+      v = (rng() - 0.5) * 1.9
+    const grain = { i, t: axial - i, v, r: 0.2 + rng() ** 2 * 1.12, angle: rng() * 3 }
+    groups[Math.abs(v) < 0.43 && rng() > 0.43 ? 1 : 0].push(grain)
+  }
+  grainPatterns.set(c, groups)
+  return groups
+}
+
 // The same deforming capsule hull is used when WebGL is unavailable.
 function drawTissue2D(ctx, c, x, y) {
   ctx.save()
@@ -557,29 +611,65 @@ function drawTissue2D(ctx, c, x, y) {
   tone.addColorStop(1, 'rgba(71,81,69,.57)')
   ctx.fillStyle = tone
   ctx.fillRect(-c.length, -c.length, c.length * 2, c.length * 2)
-  const rng = randomStream(c.pattern)
-  for (let j = 0; j < Math.round(c.area * 0.13); j++) {
-    const u = rng() * (SPINE - 1),
-      i = Math.floor(u),
-      a = c.nodes[i],
-      b = c.nodes[i + 1],
-      t = u - i,
-      v = (rng() - 0.5) * 1.9
-    const r = a.r + (b.r - a.r) * t
-    const px = a.x + (b.x - a.x) * t,
-      py = a.y + (b.y - a.y) * t + v * r,
-      rr = 0.2 + rng() ** 2 * 1.1
+  const groups = grainsFor(c)
+  for (let k = 0; k < groups.length; k++) {
     ctx.beginPath()
-    ellipse(ctx, px, py, rr * 1.25, rr * 0.8, rng() * 3)
-    ctx.fillStyle =
-      Math.abs(v) < 0.43 && rng() > 0.43
-        ? c.genes.light > 0.55
-          ? 'rgba(97,109,45,.67)'
-          : 'rgba(139,107,59,.62)'
-        : 'rgba(117,116,96,.33)'
+    for (const p of groups[k]) {
+      const a = c.nodes[p.i],
+        b = c.nodes[p.i + 1],
+        width = a.r + (b.r - a.r) * p.t
+      ellipse(
+        ctx,
+        a.x + (b.x - a.x) * p.t,
+        a.y + (b.y - a.y) * p.t + p.v * width,
+        p.r * 1.25,
+        p.r * 0.8,
+        p.angle,
+      )
+    }
+    ctx.fillStyle = k
+      ? c.genes.light > 0.55
+        ? 'rgba(97,109,45,.67)'
+        : 'rgba(139,107,59,.62)'
+      : 'rgba(117,116,96,.33)'
     ctx.fill()
   }
+  if (c.plan.bear) {
+    const mouth = c.nodes[0],
+      bulb = c.nodes[2]
+    ctx.beginPath()
+    ctx.moveTo(mouth.x + mouth.r, mouth.y)
+    ctx.lineTo(bulb.x, bulb.y)
+    ctx.strokeStyle = 'rgba(88,84,65,.59)'
+    ctx.lineWidth = 0.9
+    ctx.stroke()
+    ctx.beginPath()
+    ellipse(ctx, bulb.x, bulb.y, c.length * 0.046, c.width * 0.087)
+    ctx.strokeStyle = 'rgba(116,106,79,.66)'
+    ctx.stroke()
+  }
   ctx.restore()
+  ctx.restore()
+}
+
+const looseArtwork = new WeakMap()
+function drawLooseBed(ctx, b, x, y) {
+  let cached = looseArtwork.get(b)
+  if (!cached) {
+    const half = Math.max(34, b.extent * 0.96 + 7),
+      ratio = 2.5
+    const canvas = document.createElement('canvas')
+    canvas.width = canvas.height = Math.ceil(2 * half * ratio)
+    const local = canvas.getContext('2d')
+    local.setTransform(ratio, 0, 0, ratio, half * ratio, half * ratio)
+    drawBed(local, { ...b, angle: 0 }, 0, 0)
+    cached = { canvas, half, size: canvas.width / ratio }
+    looseArtwork.set(b, cached)
+  }
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(b.angle)
+  ctx.drawImage(cached.canvas, -cached.half, -cached.half, cached.size, cached.size)
   ctx.restore()
 }
 
@@ -588,20 +678,21 @@ function drawSlide(ctx, pond, gpu) {
     h = pond.height
   ctx.clearRect(0, 0, w, h)
   for (const b of pond.beds)
-    if (b.loose) aroundEdges(b.x, b.y, b.extent * 0.74, w, h, (x, y) => drawBed(ctx, b, x, y))
-  for (let plane = 0; plane < 3; plane++) {
-    ctx.beginPath()
-    for (const b of pond.microbes.agents) {
-      if (Math.min(2, Math.floor(b.depth * 3)) !== plane) continue
-      const r = Math.sqrt(b.value) * 0.65
-      ellipse(ctx, b.x, b.y, r * b.aspect, r, b.angle)
+    if (b.loose) aroundEdges(b.x, b.y, b.extent + 10, w, h, (x, y) => drawLooseBed(ctx, b, x, y))
+  if (pond.microbes)
+    for (let plane = 0; plane < 3; plane++) {
+      ctx.beginPath()
+      for (const b of pond.microbes.agents) {
+        if (Math.min(2, Math.floor(b.depth * 3)) !== plane) continue
+        const r = Math.sqrt(b.value) * 0.65
+        ellipse(ctx, b.x, b.y, r * b.aspect, r, b.angle)
+      }
+      ctx.fillStyle = ['rgba(111,114,93,.22)', 'rgba(89,94,72,.37)', 'rgba(70,79,65,.50)'][plane]
+      ctx.fill()
+      ctx.lineWidth = 0.32
+      ctx.strokeStyle = 'rgba(235,237,219,.56)'
+      ctx.stroke()
     }
-    ctx.fillStyle = ['rgba(111,114,93,.22)', 'rgba(89,94,72,.37)', 'rgba(70,79,65,.50)'][plane]
-    ctx.fill()
-    ctx.lineWidth = 0.32
-    ctx.strokeStyle = 'rgba(235,237,219,.56)'
-    ctx.stroke()
-  }
   for (const f of pond.silt) {
     ctx.beginPath()
     ellipse(ctx, f.x, f.y, f.r * (1.2 + 0.7 * f.depth), f.r * 0.72, f.angle)
@@ -614,6 +705,21 @@ function drawSlide(ctx, pond, gpu) {
     }
   }
   for (const f of pond.food) {
+    if (f.resting) {
+      const size = 1.1 + Math.sqrt(f.value) * 0.65
+      ctx.beginPath()
+      ellipse(ctx, f.x, f.y, size * 1.16, size * 0.87, f.angle)
+      ctx.fillStyle = 'rgba(165,153,112,.18)'
+      ctx.fill()
+      ctx.strokeStyle = 'rgba(101,107,82,.55)'
+      ctx.lineWidth = 0.58
+      ctx.stroke()
+      ctx.beginPath()
+      ellipse(ctx, f.x, f.y, size * 0.71, size * 0.42, f.angle + 0.22)
+      ctx.fillStyle = 'rgba(113,125,80,.44)'
+      ctx.fill()
+      continue
+    }
     const s = 0.5 + Math.sqrt(f.value) * 0.64
     ctx.beginPath()
     ellipse(ctx, f.x, f.y, s * 1.18, s * 0.69, f.angle)
@@ -625,6 +731,13 @@ function drawSlide(ctx, pond, gpu) {
     ctx.lineWidth = 0.43
     ctx.stroke()
   }
+  if (!gpu)
+    for (const c of pond.remnants) {
+      ctx.save()
+      ctx.globalAlpha = c.fade
+      aroundEdges(c.x, c.y, c.bound + 3, w, h, (x, y) => drawTissue2D(ctx, c, x, y))
+      ctx.restore()
+    }
   for (const c of pond.cells)
     aroundEdges(
       c.x,

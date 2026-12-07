@@ -43,12 +43,11 @@ function specimen(pond, form, heading, lineage) {
 test('all seven forms seed a drop, only the small flagellates have a propulsive filament', () => {
   for (const seed of [1, 24, 318, 8001]) {
     const p = new Pond(1000, 560, seed)
-    assert.equal(new Set(p.cells.map((c) => c.genes.form)).size, forms.length)
+    assert(forms.every((form) => p.cells.some((c) => c.genes.form === form)))
     for (const c of p.cells) {
       assert.equal(c.tail.length > 0, c.genes.form === 'flagellate')
       if (c.tail.length) assert(c.adultLength <= 31)
     }
-    assert.equal(p.beds.filter((b) => b.loose).length, 2)
   }
 })
 
@@ -176,3 +175,151 @@ function crossedBounds(p) {
     group.some((c) => !Number.isFinite(c.x + c.y) || c.x < 0 || c.x >= p.width || c.y < 0 || c.y >= p.height),
   )
 }
+
+test('patch samples can omit, repeat or cluster each plant form', () => {
+  const kinds = ['branch', 'sheet', 'colonies', 'thread', 'diatoms']
+  const presence = new Map(kinds.map((k) => [k, 0]))
+  const loose = new Set()
+  let repeats = 0,
+    bare = 0
+  for (let seed = 0; seed < 120; seed++) {
+    const p = new Pond(1000, 560, seed, { phone: true })
+    const plants = p.beds.filter((b) => kinds.includes(b.kind)).map((b) => b.kind)
+    for (const k of new Set(plants)) presence.set(k, presence.get(k) + 1)
+    if (new Set(plants).size < plants.length) repeats++
+    if (!plants.length) bare++
+    loose.add(p.beds.filter((b) => b.loose).length)
+    p.step(1 / 30)
+  }
+  for (const n of presence.values()) assert(n > 0 && n < 120)
+  assert(repeats > 0 && bare > 0)
+  assert.deepEqual([...loose].sort(), [0, 1, 2])
+})
+
+test('the phone keeps the large-scale fluid and food supply without tracking bacteria or dissolved nutrients', () => {
+  const p = new Pond(500, 1120, 61, { phone: true })
+  assert.equal(p.microbes, null)
+  assert(p.food.length > 0)
+  const first = p.cells[0],
+    x = first.x,
+    y = first.y
+  for (let i = 0; i < 60; i++) p.step(1 / 30)
+  assert(Math.hypot(first.x - x, first.y - y) > 0.01)
+  p.resize(1120, 500)
+  p.step(1 / 30)
+  assert(p.cells.every((c) => Number.isFinite(c.x + c.y)))
+})
+
+test('a rare arrival and the guaranteed sighting use one water bear with four identical pairs', () => {
+  const p = new Pond(1000, 560, 42, { phone: true, tardigrade: true }),
+    c = p.cells.find((c) => c.plan.bear)
+  assert(c)
+  assert.equal(c.feet.length, 8)
+  assert.equal(c.tail.length, 0)
+  assert(Math.abs(c.x - p.width / 2) < p.width * 0.05 && Math.abs(c.y - p.height / 2) < p.height * 0.05)
+  const dimensions = []
+  for (let i = 0; i < 8; i++) {
+    const pair = Math.floor(i / 2),
+      side = i % 2 ? 1 : -1
+    c.gait = Math.PI * 2 * (0.28 - pair * 0.34 - (side > 0 ? 0.5 : 0))
+    shapeCell(c, 0)
+    const toe = c.nodes[c.feet[i].tip],
+      knee = c.nodes[toe.parent],
+      root = c.nodes[knee.parent]
+    dimensions.push([toe.x - root.x, (toe.y - root.y) * side, knee.r, root.r, toe.r])
+    assert(c.feet[i].planted)
+  }
+  for (const leg of dimensions) leg.forEach((v, i) => assert(Math.abs(v - dimensions[0][i]) < 1e-6))
+  // One guaranteed initial individual; later immigration can admit a second.
+  p.nextBear = 0
+  p.step(1 / 30)
+  assert.equal(p.cells.filter((c) => c.plan.bear).length, 2)
+  p.nextBear = 0
+  p.step(1 / 30)
+  assert.equal(p.cells.filter((c) => c.plan.bear).length, 2)
+  let starts = 0,
+    example
+  for (let seed = 0; seed < 420; seed++) {
+    const drop = new Pond(1000, 560, seed, { phone: true })
+    if (drop.cells.some((c) => c.plan.bear)) starts++
+    else example = drop
+  }
+  assert(starts > 105 && starts < 174)
+  example.nextBear = 0
+  example.step(1 / 30)
+  assert.equal(example.cells.filter((c) => c.plan.bear).length, 1)
+})
+
+test('water bears make forward progress and their stance claws support their weight', () => {
+  const p = new Pond(1000, 560, 31, { phone: true, tardigrade: true }),
+    c = p.cells.find((c) => c.plan.bear)
+  p.cells = [c]
+  p.food = []
+  c.senseIn = 1e6
+  c.mode = 'drifting'
+  let previous = [],
+    bodyDistance = 0,
+    slip = 0,
+    contacts = 0
+  const bearing = Array(8).fill(0)
+  for (let i = 0; i < 270; i++) {
+    c.target = { x: c.x + c.cos * 150, y: c.y + c.sin * 150, value: 1 }
+    p.move(c, 1 / 30)
+    p.fluid.step(1 / 30)
+    if (i > 30) bodyDistance += (c.vx * c.cos + c.vy * c.sin) / 30
+    previous = c.feet.map((leg, j) => {
+      const toe = c.nodes[leg.tip],
+        x = c.x + toe.wx,
+        y = c.y + toe.wy
+      if (leg.planted) bearing[j]++
+      if (i > 30 && leg.planted && previous[j].on) {
+        slip += Math.hypot(x - previous[j].x, y - previous[j].y)
+        contacts++
+      }
+      return { x, y, on: leg.planted }
+    })
+  }
+  assert(bodyDistance > 0.4 * c.length)
+  assert(slip / contacts < (bodyDistance / 239) * 0.6)
+  assert(bearing.every((n) => n > 90 && n < 230))
+})
+
+test('free-running predators sustain real trunk meals on desktop and phone', () => {
+  for (const phone of [true, false]) {
+    const p = new Pond(1000, 560, 42, { phone }),
+      watched = new Set()
+    let witnessedGain = false,
+      witnessedRupture = false
+    for (let i = 0; i < 7200 && !(witnessedGain && witnessedRupture); i++) {
+      for (const g of p.grips) if (g.feedingContact) watched.add(g.prey)
+      p.step(1 / 30)
+      for (const g of p.grips) if (g.intake > 0.12 && g.feedingContact) witnessedGain = true
+      for (const c of watched) if (c.ruptured) witnessedRupture = true
+    }
+    assert(witnessedGain && witnessedRupture, 'a natural, physically attached feeding event')
+  }
+})
+
+test('resting stages can replenish a depleted field or be eaten before hatching', () => {
+  for (const phone of [true, false]) {
+    const p = new Pond(900, 620, 38, { phone })
+    p.cells = []
+    p.food = []
+    p.receiveRestingStage()
+    const stage = p.food[0],
+      stored = stage.value,
+      cost = stage.resting.plan.reserve * 0.44
+    p.time = stage.resting.hatchAt + 1
+    p.hatchRestingStages(0, p.width * p.height * 0.046)
+    assert.equal(p.cells.length, 1)
+    assert.equal(stage.value, 0)
+    assert(Math.abs(p.cells[0].energy - (stored - cost)) < 1e-8)
+    p.receiveRestingStage()
+    const damaged = p.food.at(-1)
+    damaged.value = 0.01
+    p.time = damaged.resting.hatchAt + 1
+    p.hatchRestingStages(0, p.width * p.height * 0.046)
+    assert.equal(p.cells.length, 1)
+    assert.equal(damaged.resting, null)
+  }
+})

@@ -22,7 +22,8 @@ in vec2 screenUV;
 out vec4 pixel;
 uniform sampler2D slide;
 uniform vec2 viewSize;
-uniform vec4 startNode[16], endNode[16];
+uniform vec4 startNode[34], endNode[34];
+uniform float visibility;
 uniform int pieces;
 uniform vec4 anatomy, life;
 uniform vec3 feedingSite;
@@ -39,7 +40,7 @@ void main(){
   float d=10000., depthSum=0., weights=0.;
   vec2 material=vec2(0.);
   float blend=clamp(anatomy.y*.067,.55,1.95);
-  for(int i=0;i<16;i++){
+  for(int i=0;i<34;i++){
     if(i>=pieces) break;
     vec4 a=startNode[i], b=endNode[i];
     vec2 seg=b.xy-a.xy, q=local-a.xy;
@@ -48,7 +49,7 @@ void main(){
     float r=mix(a.z,b.z,t), rr=dot(v,v), dist=sqrt(rr)-r;
     float z2=max(0.,r*r-rr)/max(1.,anatomy.y*anatomy.y*.25);
     depthSum+=z2*z2*z2;
-    if(i<10){
+    if(i<10&&anatomy.w!=3.&&anatomy.w!=5.){
       // Map both directions of the tangent plane, including the round ends.
       // Smoothly interpolate the maps across joints instead of selecting
       // a different set of texture coordinates on each side of an overlap.
@@ -64,7 +65,7 @@ void main(){
   float shell=exp(-abs(d+.09)/(.22+aa*.19+focus*.18));
   // Broad, lobed cells carry a continuous planar cytoplasm through all
   // pseudopods. Its coordinates stay defined even away from the axial spine.
-  vec2 uv=anatomy.w==3. ? vec2(anatomy.x*.5-local.x,local.y) : material/max(weights,.00001);
+  vec2 uv=(anatomy.w==3.||anatomy.w==5.) ? vec2(anatomy.x*.5-local.x,local.y) : material/max(weights,.00001);
   float axial=clamp(uv.x/anatomy.x,0.,1.),across=uv.y;
   vec2 m=uv+life.x+vec2(.23*sin(life.z+uv.y*.13),.15*cos(life.z*.7+uv.x*.11));
   float slow=noise2(m*.13), fine=noise2(m*.96), dust=noise2(m*2.25);
@@ -111,6 +112,23 @@ void main(){
     float lumen=exp(-pow((across-.09*anatomy.y*sin(axial*8.+life.x))/(.55+.053*anatomy.y),2.));
     col=mix(col,vec3(.52,.39,.24),lumen*gut*.47);
   }
+  if(anatomy.w==5.){
+    // Transparent cuticle, four trunk folds and a narrow buccal tube
+    // leading into a muscular pharyngeal bulb.
+    float trunk=1.-smoothstep(.30,.53,abs(across)/anatomy.y);
+    float collar=pow(.5+.5*cos((axial-.045)*25.76+.44*across/anatomy.y),13.);
+    col-=vec3(.055,.053,.046)*collar*chamber*trunk;
+    float channel=exp(-pow(across/(.42+.006*anatomy.x),2.));
+    float front=1.-smoothstep(.125,.22,axial);
+    col-=vec3(.17,.15,.11)*channel*front*chamber;
+    vec2 bulb=vec2((axial-.207)*11.8,across/(.106*anatomy.y));
+    col-=vec3(.11,.1,.078)*exp(-8.*abs(length(bulb)-.83))*chamber;
+    float stylet=abs(across)-(.58+axial*anatomy.y*.61);
+    col-=vec3(.113,.107,.091)*exp(-abs(stylet)*2.4)*front*chamber;
+    float grains=smoothstep(.4,.73,slow*.57+grain*.66);
+    col=mix(col,vec3(.44,.335,.18),gut*grains*chamber*.59);
+    col+=vec3(.03)*collar*oblique*inside;
+  }
   float meal=feedingSite.z*exp(-dot(local-feedingSite.xy,local-feedingSite.xy)/max(1.5,anatomy.y*.6));
   col=mix(col,vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
   col+=vec3(.12)*core*(1.-darkCore)+vec3((grain-.51)*.19*chamber);
@@ -119,7 +137,7 @@ void main(){
   col+=oblique*shell*vec3(.14,.14,.13)+exp(-abs(d-.79)/(.35+aa*.24))*vec3(.11,.12,.112);
   col+=vec3(.012,-.002,-.012)*oblique*shell;
   float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
-  pixel=vec4(clamp(col,0.,1.),coverage);
+  pixel=vec4(clamp(col,0.,1.),coverage*visibility);
 }`
 
 class Tissue {
@@ -174,6 +192,7 @@ class Tissue {
       'endNode[0]',
       'slide',
       'feedingSite',
+      'visibility',
     ])
       this.u[name] = gl.getUniformLocation(program, name)
     const buffer = gl.createBuffer()
@@ -192,8 +211,8 @@ class Tissue {
     gl.uniform1i(this.u.slide, 0)
     gl.enable(gl.BLEND)
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    this.starts = new Float32Array(64)
-    this.ends = new Float32Array(64)
+    this.starts = new Float32Array((MAX_NODES - 1) * 4)
+    this.ends = new Float32Array((MAX_NODES - 1) * 4)
   }
   substrate(canvas) {
     const gl = this.gl
@@ -201,54 +220,80 @@ class Tissue {
     gl.bindTexture(gl.TEXTURE_2D, this.tex)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, canvas)
   }
+  viewport() {
+    this.gl.viewport(0, 0, this.gl.drawingBufferWidth, this.gl.drawingBufferHeight)
+  }
   draw(pond) {
     const gl = this.gl,
       u = this.u
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     gl.uniform2f(u.viewSize, pond.width, pond.height)
-    for (const c of pond.cells) {
-      let x0 = Infinity,
-        x1 = -Infinity,
-        y0 = Infinity,
-        y1 = -Infinity
-      for (let i = 0; i < c.nodeCount; i++) {
-        const b = c.nodes[i],
-          r = b.r + 4
-        x0 = Math.min(x0, b.x - r)
-        x1 = Math.max(x1, b.x + r)
-        y0 = Math.min(y0, b.y - r)
-        y1 = Math.max(y1, b.y + r)
-        if (!i) continue
-        const a = c.nodes[b.parent],
-          idx = (i - 1) * 4
-        const from = b.parent / (SPINE - 1),
-          to = i < SPINE ? i / (SPINE - 1) : from + 0.025
-        this.starts.set([a.x, a.y, a.r, from], idx)
-        this.ends.set([b.x, b.y, b.r, to], idx)
+    for (const group of [pond.remnants, pond.cells])
+      for (const c of group) {
+        let x0 = Infinity,
+          x1 = -Infinity,
+          y0 = Infinity,
+          y1 = -Infinity
+        for (let i = 0; i < c.nodeCount; i++) {
+          const b = c.nodes[i],
+            r = b.r + 4
+          x0 = Math.min(x0, b.x - r)
+          x1 = Math.max(x1, b.x + r)
+          y0 = Math.min(y0, b.y - r)
+          y1 = Math.max(y1, b.y + r)
+          if (!i) continue
+          const a = c.nodes[b.parent],
+            idx = (i - 1) * 4
+          const from = b.parent / (SPINE - 1),
+            to = i < SPINE ? i / (SPINE - 1) : from + 0.025
+          this.starts[idx] = a.x
+          this.starts[idx + 1] = a.y
+          this.starts[idx + 2] = a.r
+          this.starts[idx + 3] = from
+          this.ends[idx] = b.x
+          this.ends[idx + 1] = b.y
+          this.ends[idx + 2] = b.r
+          this.ends[idx + 3] = to
+        }
+        gl.uniform4fv(u['startNode[0]'], this.starts, 0, (c.nodeCount - 1) * 4)
+        gl.uniform4fv(u['endNode[0]'], this.ends, 0, (c.nodeCount - 1) * 4)
+        gl.uniform1i(u.pieces, c.nodeCount - 1)
+        gl.uniform4f(u.bounds, x0, y0, x1, y1)
+        gl.uniform1f(u.visibility, c.fade ?? 1)
+        const material = c.plan.bear
+          ? 5
+          : c.plan.glass
+          ? 1
+          : c.plan.green
+          ? 2
+          : c.plan.lobe
+          ? 3
+          : c.plan.worm
+          ? 4
+          : 0
+        gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, material)
+        const link = c.grip
+        if (link) {
+          const point = anchor(c, link.hunter === c ? link.from : link.to)
+          gl.uniform3f(
+            u.feedingSite,
+            point.x * c.cos + point.y * c.sin,
+            point.y * c.cos - point.x * c.sin,
+            link.feedingContact ? 1 : 0,
+          )
+        } else gl.uniform3f(u.feedingSite, 0, 0, 0)
+        gl.uniform4f(
+          u.life,
+          c.pattern % 1349,
+          0.46 + (0.77 * c.energy) / c.reserve,
+          c.gait * 0.14,
+          (c.pattern % 79) / 79,
+        )
+        aroundEdges(c.x, c.y, c.bound + 5, pond.width, pond.height, (x, y) => {
+          gl.uniform4f(u.pose, x, y, c.cos, c.sin)
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+        })
       }
-      gl.uniform4fv(u['startNode[0]'], this.starts)
-      gl.uniform4fv(u['endNode[0]'], this.ends)
-      gl.uniform1i(u.pieces, c.nodeCount - 1)
-      gl.uniform4f(u.bounds, x0, y0, x1, y1)
-      const material = c.plan.glass ? 1 : c.plan.green ? 2 : c.plan.lobe ? 3 : c.plan.worm ? 4 : 0
-      gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, material)
-      const link = c.grip
-      if (link) {
-        const point = anchor(c, link.hunter === c ? link.from : link.to)
-        gl.uniform3f(u.feedingSite, point.x * c.cos + point.y * c.sin, point.y * c.cos - point.x * c.sin, 1)
-      } else gl.uniform3f(u.feedingSite, 0, 0, 0)
-      gl.uniform4f(
-        u.life,
-        c.pattern % 1349,
-        0.46 + (0.77 * c.energy) / c.reserve,
-        c.gait * 0.14,
-        (c.pattern % 79) / 79,
-      )
-      aroundEdges(c.x, c.y, c.bound + 5, pond.width, pond.height, (x, y) => {
-        gl.uniform4f(u.pose, x, y, c.cos, c.sin)
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-      })
-    }
   }
 }

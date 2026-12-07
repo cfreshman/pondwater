@@ -19,7 +19,7 @@ function randomStream(seed) {
 }
 
 function founderGenes(r, form) {
-  const hunter = form === 'worm' || form === 'ciliate'
+  const hunter = form === 'worm' || form === 'ciliate' || form === 'tardigrade'
   const grazer = form === 'flagellate' || form === 'amoeba'
   const autotroph = form === 'desmid' || form === 'diatom'
   return {
@@ -30,7 +30,16 @@ function founderGenes(r, form) {
     flagellum: r(),
     cilia: r(),
     shell: r(),
-    jaw: hunter ? 0.42 + 0.57 * r() : grazer ? 0.14 + 0.46 * r() : 0,
+    jaw:
+      form === 'tardigrade'
+        ? 0.92 + 0.08 * r()
+        : form === 'worm'
+        ? 0.73 + 0.26 * r()
+        : hunter
+        ? 0.48 + 0.51 * r()
+        : grazer
+        ? 0.14 + 0.46 * r()
+        : 0,
     light: autotroph ? 0.84 + 0.16 * r() : form === 'flagellate' ? 0.34 + 0.61 * r() : 0.025 * r(),
     diet: r(),
     markings: r(),
@@ -74,13 +83,18 @@ function mouthSide(c, index, t, nx, ny) {
     const side = c.genes.markings < 0.5 ? -1 : 1
     return u > 0.12 && u < 0.47 && 0.57 * ahead + side * 0.82 * (ny * c.cos - nx * c.sin) > 0.44
   }
-  return (c.plan.worm || c.plan.flag) && u < 0.2 && ahead > 0.43
+  return (c.plan.worm || c.plan.flag || c.plan.bear) && u < 0.2 && ahead > 0.43
 }
 function edibleTrunk(c, index, t) {
   if (index >= SPINE) return false
   const u = axial(c, index, t),
     parent = c.nodes[index].parent
-  return u >= 0.265 && u <= 0.74 && (1 - t) * c.tissue[parent] + t * c.tissue[index] > 0.31
+  return (
+    u >= 0.265 &&
+    u <= 0.74 &&
+    ((1 - t) * c.tissue[parent] + t * c.tissue[index] > 0.31 ||
+      (c.ruptured && Math.abs(index - c.woundIndex) <= 1))
+  )
 }
 function trunkSite(prey) {
   let best = 5,
@@ -112,15 +126,34 @@ function huntPoint(c, prey, pond) {
   const goAround = Math.abs(along) > prey.length * 0.21 && Math.abs(lateral) < clearance * 1.9
   const side = Math.abs(lateral) > 0.5 ? Math.sign(lateral) : c.pattern % 2 ? 1 : -1
   const flank = goAround ? side * (clearance + c.length * 0.31) : 0
-  return { x: prey.x + n.wx + nx * flank, y: prey.y + n.wy + ny * flank }
+  const lead = Math.min(0.28, Math.hypot(relX, relY) / 360)
+  return { x: prey.x + n.wx + nx * flank + prey.vx * lead, y: prey.y + n.wy + ny * flank + prey.vy * lead }
+}
+
+function captureReach(c) {
+  if (c.plan.bear) return Math.min(5, c.width * 0.1)
+  return clamp(c.width * (c.plan.lobe ? 0.12 : 0.065), 0.45, 2.3)
+}
+function macroHunter(c) {
+  return c.plan.bear || (c.plan.worm && c.genes.jaw > 0.6) || (c.plan.slipper && c.genes.jaw > 0.82)
+}
+function preyInterior(prey, site) {
+  const tip = prey.nodes[site.index],
+    root = prey.nodes[tip.parent]
+  return {
+    x: prey.x + root.wx + (tip.wx - root.wx) * site.t,
+    y: prey.y + root.wy + (tip.wy - root.wy) * site.t,
+  }
 }
 
 function contact(a, b, dx, dy) {
   let best = null,
     mealA = null,
     mealB = null
-  const tryA = !a.grip && !a.cooldown && a.genes.jaw > 0.08
-  const tryB = !b.grip && !b.cooldown && b.genes.jaw > 0.08
+  const reachA = captureReach(a),
+    reachB = captureReach(b)
+  const tryA = !a.ruptured && !a.grip && !a.cooldown && a.genes.jaw > 0.08
+  const tryB = !b.ruptured && !b.grip && !b.cooldown && b.genes.jaw > 0.08
   for (let i = 1; i < a.nodeCount; i++) {
     const end = a.nodes[i],
       start = a.nodes[end.parent],
@@ -155,7 +188,7 @@ function contact(a, b, dx, dy) {
         rb = root.r + (tip.r - root.r) * t
       const rr = ra + rb,
         d2 = x * x + y * y
-      if (d2 >= rr * rr) continue
+      if (d2 >= (rr + Math.max(tryA ? reachA : 0, tryB ? reachB : 0)) ** 2) continue
       const dist = Math.sqrt(d2),
         depth = rr - dist
       const nx = dist > 1e-5 ? x / dist : Math.cos(a.angle),
@@ -173,14 +206,26 @@ function contact(a, b, dx, dy) {
         bx: bx - nx * rb,
         by: by - ny * rb,
       }
-      if (!best || depth > best.depth) best = hit
-      if (tryA && edibleTrunk(b, j, t) && mouthSide(a, i, s, nx, ny) && (!mealA || depth > mealA.depth))
+      if (depth > 0 && (!best || depth > best.depth)) best = hit
+      if (
+        tryA &&
+        depth >= -reachA &&
+        edibleTrunk(b, j, t) &&
+        mouthSide(a, i, s, nx, ny) &&
+        (!mealA || depth > mealA.depth)
+      )
         mealA = hit
-      if (tryB && edibleTrunk(a, i, s) && mouthSide(b, j, t, -nx, -ny) && (!mealB || depth > mealB.depth))
+      if (
+        tryB &&
+        depth >= -reachB &&
+        edibleTrunk(a, i, s) &&
+        mouthSide(b, j, t, -nx, -ny) &&
+        (!mealB || depth > mealB.depth)
+      )
         mealB = hit
     }
   }
-  return best ? { separation: best, mealA, mealB } : null
+  return best || mealA || mealB ? { separation: best, mealA, mealB } : null
 }
 
 // Constraint mobility includes rotation about each animal's centre. Each
@@ -238,8 +283,92 @@ function touchesFood(c, f, pond) {
   return false
 }
 
+// A slide is a sample of nearby substrate. Neighbouring plant fragments
+// often share an origin; no species is promised a place in a drop.
+function sampleBeds(width, height, random) {
+  const beds = []
+  const taxa = ['thread', 'branch', 'sheet', 'colonies', 'diatoms']
+  const preference = taxa.map(() => 0.08 + random() ** 2)
+  const chooseTaxon = () => {
+    let n = random() * preference.reduce((a, b) => a + b, 0)
+    for (let i = 0; i < taxa.length; i++) {
+      n -= preference[i]
+      if (n <= 0) return taxa[i]
+    }
+    return taxa[taxa.length - 1]
+  }
+  const poisson = (mean) => {
+    let count = 0,
+      product = Math.exp(mean)
+    while (product > 1) {
+      product *= random()
+      count++
+    }
+    return Math.max(0, count - 1)
+  }
+  const add = (kind, x, y, extent, angle, loose = false) =>
+    beds.push({
+      x: wrap(x, width),
+      y: wrap(y, height),
+      kind,
+      extent,
+      angle,
+      loose,
+      phase: random() * TAU,
+      chemistry: random(),
+      seed: Math.floor(random() * 2 ** 32),
+    })
+  const short = Math.min(width, height),
+    fertility = 0.38 + random() * 1.28
+  const patches = 1 + poisson(2.0 * fertility)
+  let projected = 0
+  for (let i = 0; i < patches; i++) {
+    const x = random() * width,
+      y = random() * height,
+      angle = random() * TAU,
+      resident = chooseTaxon()
+    const fragments = poisson(0.72 + fertility * random() * 1.3)
+    for (let j = 0; j < fragments; j++) {
+      const kind = random() < 0.75 ? resident : chooseTaxon()
+      const extent =
+        kind === 'thread'
+          ? short * (0.19 + 0.74 * random())
+          : kind === 'branch'
+          ? 67 + random() * 122
+          : kind === 'sheet'
+          ? 31 + random() * 58
+          : 25 + random() * 61
+      const area = kind === 'sheet' ? extent * extent * 0.27 : extent * (kind === 'branch' ? 8 : 5)
+      if (projected + area > width * height * 0.032) continue
+      projected += area
+      add(
+        kind,
+        x + (random() - random()) * short * 0.24,
+        y + (random() - random()) * short * 0.2,
+        extent,
+        angle + (random() - 0.5) * 1.2,
+      )
+    }
+  }
+  const deposits = poisson(1.1 + fertility * 1.25)
+  for (let i = 0; i < deposits; i++)
+    add('floc', random() * width, random() * height, 23 + random() * 68, random() * TAU)
+  const detached = Math.min(2, poisson(0.72 + random() * 0.75))
+  for (let i = 0; i < detached; i++)
+    add(
+      random() < 0.57 ? 'fragment' : 'floc',
+      random() * width,
+      random() * height,
+      19 + random() * 33,
+      random() * TAU,
+      true,
+    )
+  return beds
+}
+
 class Pond {
-  constructor(width, height, seed) {
+  constructor(width, height, seed, options = {}) {
+    this.phone = options.phone === true
     this.width = width
     this.height = height
     this.seed = seed
@@ -248,50 +377,20 @@ class Pond {
     this.cells = []
     this.food = []
     this.grips = []
+    this.remnants = []
     this.beds = []
     this.time = 0
     this.foodClock = 0
     const r = this.random
-    const habitats = [
-      ['thread', Math.min(width, height) * (0.62 + r() * 0.42)],
-      ['branch', 99 + r() * 104],
-      ['floc', 45 + r() * 72],
-      ['floc', 41 + r() * 66],
-      ['sheet', 52 + r() * 40],
-      ['colonies', 42 + r() * 40],
-      ['diatoms', 43 + r() * 74],
-    ]
-    for (const [kind, extent] of habitats)
-      this.beds.push({
-        x: r() * width,
-        y: r() * height,
-        angle: r() * TAU,
-        extent,
-        kind,
-        phase: r() * TAU,
-        chemistry: r(),
-        seed: Math.floor(r() * 2 ** 32),
-      })
-    const looseBed = this.beds[2]
-    looseBed.loose = true
-    looseBed.extent *= 0.53
-    this.beds.push({
-      x: r() * width,
-      y: r() * height,
-      angle: r() * TAU,
-      extent: 23 + r() * 24,
-      kind: 'fragment',
-      loose: true,
-      phase: r() * TAU,
-      chemistry: r(),
-      seed: Math.floor(r() * 2 ** 32),
-    })
-    for (let i = 0; i < 100; i++) this.growFood()
+    this.beds = sampleBeds(width, height, r)
+    for (let i = 0; i < (this.phone ? 74 : 100); i++) this.growFood()
+    this.sourceLineages = []
     const startingForms = forms.slice()
     for (let i = 0; i < 2; i++) startingForms.push(forms[Math.floor(r() * forms.length)])
     let stockArea = 0
     for (const [lineage, form] of startingForms.entries()) {
       const genes = founderGenes(r, form)
+      this.sourceLineages.push({ genes, lineage })
       const count = 1 + Math.floor(r() * (form === 'worm' || form === 'bell' ? 1.45 : 2.6))
       for (let j = 0; j < count; j++) {
         const variant = inherit(genes, r),
@@ -302,7 +401,7 @@ class Pond {
       }
     }
     // Passive tracer specks make the otherwise transparent flow observable.
-    this.silt = Array.from({ length: 190 }, () => ({
+    this.silt = Array.from({ length: this.phone ? 75 : 190 }, () => ({
       x: r() * width,
       y: r() * height,
       r: 0.26 + r() ** 2 * 0.94,
@@ -311,7 +410,38 @@ class Pond {
       phase: r() * TAU,
     }))
     this.scratch = { x: 0, y: 0 }
-    this.microbes = new MicrobialWater(this)
+    this.microbes = this.phone ? null : new MicrobialWater(this)
+    // Sporadic arrivals from the surrounding moss or sediment. The guaranteed
+    // sample uses exactly the same animal and locomotion as an ordinary arrival.
+    if (options.tardigrade || r() < 1 / 3) this.addWaterBear(Boolean(options.tardigrade))
+    this.scheduleBearVisit()
+    this.nextSediment = 12 + r() * 45
+  }
+
+  scheduleBearVisit() {
+    const occupied = this.cells.some((c) => c.plan.bear && c.health > 0)
+    const interval = occupied ? 365 : 110,
+      minimum = occupied ? 40 : 20
+    this.nextBear = this.time + minimum - Math.log(Math.max(1e-8, 1 - this.random())) * interval
+  }
+  addWaterBear(testSample = false) {
+    if (this.cells.filter((c) => c.plan.bear && c.health > 0).length >= 2) return null
+    const r = this.random,
+      genes = founderGenes(r, 'tardigrade')
+    const candidates = this.beds.filter((b) => !b.loose)
+    const bed = candidates.length ? candidates[Math.floor(r() * candidates.length)] : null
+    const margin = bodyPlan(genes).length * 0.7
+    let x = bed ? bed.x + (r() - 0.5) * 26 : r() * this.width
+    let y = bed ? bed.y + (r() - 0.5) * 26 : r() * this.height
+    if (testSample) {
+      // Centre the test sighting so its feet are visible without a camera or label.
+      x = this.width * (0.47 + 0.06 * r())
+      y = this.height * (0.47 + 0.06 * r())
+      // Keep the whole animal inside the initial field for visual inspection.
+      x = clamp(x, Math.min(margin, this.width * 0.32), Math.max(this.width - margin, this.width * 0.68))
+      y = clamp(y, Math.min(margin, this.height * 0.32), Math.max(this.height - margin, this.height * 0.68))
+    }
+    return this.spawn(genes, x, y, 0, -1, testSample ? 32 : 6 + r() * 22)
   }
 
   spawn(g, x, y, generation, lineage, age = 0, p = bodyPlan(g)) {
@@ -355,10 +485,13 @@ class Pond {
       crowding: 0,
       grazeIn: 0,
       flowSample: { x: 0, y: 0 },
-      nodes: Array.from({ length: MAX_NODES }, joint),
+      nodes: Array.from({ length: p.bear ? MAX_NODES : SPINE + 6 }, joint),
       tail: Array.from({ length: p.flag ? 21 : 0 }, joint),
       elements: [],
       stalk: null,
+      feet: p.bear
+        ? Array.from({ length: 8 }, () => ({ planted: false, anchorX: null, anchorY: null }))
+        : null,
     }
     this.grow(c)
     shapeCell(c, 0)
@@ -381,10 +514,13 @@ class Pond {
       attachment = null
     if (founder) {
       const beds = this.beds.filter((b) => b.kind === 'floc')
-      const bed = beds[Math.floor(r() * beds.length)]
-      attachment = bed
-      x = bed.x + (r() - 0.5) * 9
-      y = bed.y + (r() - 0.5) * 6
+      const candidates = beds.length ? beds : this.beds
+      const bed = candidates[Math.floor(r() * candidates.length)]
+      if (bed) {
+        attachment = bed
+        x = bed.x + (r() - 0.5) * 9
+        y = bed.y + (r() - 0.5) * 6
+      }
     }
     const length = c.adultLength * (0.7 + 0.85 * r())
     c.stalk = {
@@ -426,7 +562,7 @@ class Pond {
     }
   }
   grow(c) {
-    const maturity = 0.63 + 0.37 * Math.min(1, c.age / 25)
+    const maturity = 0.63 + 0.37 * Math.min(1, c.age / (c.plan.bear ? 35 : 25))
     c.length = c.adultLength * maturity
     c.width = c.length * c.breadth
   }
@@ -445,6 +581,10 @@ class Pond {
   growFood() {
     const r = this.random,
       b = this.beds[Math.floor(r() * this.beds.length)]
+    if (!b) {
+      this.addFood(r() * this.width, r() * this.height, 0.65 + r(), r())
+      return
+    }
     const s = (r() - 0.5) * b.extent,
       v = (r() - r()) * 23
     this.addFood(
@@ -454,6 +594,46 @@ class Pond {
       b.chemistry,
     )
   }
+  receiveRestingStage() {
+    const r = this.random
+    this.nextSediment = this.time + 10 - Math.log(Math.max(1e-8, 1 - r())) * 29
+    if (this.food.reduce((n, f) => n + Number(Boolean(f.resting)), 0) >= 5) return
+    const donor = this.sourceLineages[Math.floor(r() * this.sourceLineages.length)]
+    const genes = inherit(donor.genes, r),
+      plan = bodyPlan(genes)
+    const bed = this.beds[Math.floor(r() * this.beds.length)]
+    const x = bed ? bed.x + (r() - r()) * bed.extent * 0.52 : r() * this.width
+    const y = bed ? bed.y + (r() - r()) * 25 : r() * this.height
+    this.food.push({
+      x: wrap(x, this.width),
+      y: wrap(y, this.height),
+      angle: r() * TAU,
+      phase: r() * TAU,
+      chemistry: genes.diet,
+      detritus: true,
+      value: plan.reserve * (TISSUE + 0.42),
+      resting: { genes, plan, lineage: donor.lineage, hatchAt: this.time + 16 + r() * 37 },
+    })
+  }
+
+  hatchRestingStages(area, budget) {
+    for (const f of this.food) {
+      const stage = f.resting
+      if (!stage) continue
+      const cost = stage.plan.reserve * TISSUE
+      if (f.value < cost * 1.2) {
+        f.resting = null
+        continue
+      }
+      if (this.time < stage.hatchAt || area + stage.plan.area > budget || this.cells.length >= 60) continue
+      const young = this.spawn(stage.genes, f.x, f.y, 1, stage.lineage, 0, stage.plan)
+      young.energy = f.value - cost
+      area += young.area
+      f.value = 0
+      f.resting = null
+    }
+  }
+
   driftPlantMatter(dt) {
     for (const b of this.beds) {
       if (!b.loose) continue
@@ -517,6 +697,7 @@ class Pond {
     return 0.09 + 0.91 * Math.exp(-nearest / 1100)
   }
   appetite(a, b) {
+    if (a.ruptured) return 0
     if (a.genes.jaw < 0.08 || a.energy >= a.reserve * 1.02) return 0
     const hunger = clamp(1.18 - a.energy / a.reserve, 0, 1.1)
     const kin = a.lineage === b.lineage ? 0.14 : 1
@@ -536,18 +717,30 @@ class Pond {
   }
   sense(c) {
     const previous = c.mode,
-      radius = 65 + c.length * 0.7 + c.genes.cilia * 31
+      oldTarget = c.target,
+      hunter = macroHunter(c),
+      radius = (65 + c.length * 0.7 + c.genes.cilia * 31) * (hunter ? 1.48 : 1)
     c.cover = this.shelter(c)
     c.crowding = 0
     c.target = null
     c.mode = 'drifting'
     let score = 0.1
-    const sources = c.plan.glass || c.plan.green ? [] : [this.food, this.microbes.agents]
+    const sources =
+      c.plan.glass || c.plan.green
+        ? []
+        : hunter || !this.microbes
+        ? [this.food]
+        : [this.food, this.microbes.agents]
     for (const source of sources)
       for (const f of source) {
         if (f.value <= 0) continue
         const dist = Math.hypot(offset(f.x - c.x, this.width), offset(f.y - c.y, this.height))
-        const interest = (1 - dist / radius) * this.digestion(c, f) * (0.97 - 0.58 * c.genes.jaw)
+        const yieldFraction = clamp(f.value / (c.reserve * (hunter ? 0.15 : 0.035)), 0.04, 1)
+        const interest =
+          (1 - dist / radius) *
+          this.digestion(c, f) *
+          yieldFraction *
+          (hunter && !f.detritus ? 0.34 : 0.97 - 0.45 * c.genes.jaw)
         if (interest > score) {
           score = interest
           c.target = f
@@ -564,7 +757,9 @@ class Pond {
       c.crowding += (near * near * b.area) / (radius * radius)
       const facing = -(dx * b.cos + dy * b.sin) / distance
       const risk = b.grip ? 0 : this.appetite(b, c) * near ** 1.45 * (0.64 + 0.37 * facing)
-      const meal = c.cooldown ? 0 : this.appetite(c, b) * near
+      const meal = c.cooldown
+        ? 0
+        : this.appetite(c, b) * near * (b === oldTarget ? 1.24 : 1) * (hunter ? 1.3 : 1)
       if (risk > Math.max(score, 0.34) && risk > meal) {
         score = risk
         c.target = b
@@ -579,6 +774,22 @@ class Pond {
   }
 
   move(c, dt) {
+    if (c.ruptured) {
+      const water = this.fluid.sample(c.x, c.y, c.flowSample)
+      c.x = wrap(c.x + water.x * dt, this.width)
+      c.y = wrap(c.y + water.y * dt, this.height)
+      c.vx = water.x
+      c.vy = water.y
+      c.spin = 0
+      c.ruptureAge += dt
+      shapeCell(c, 0)
+      updateHull(c)
+      if ((!c.grip && c.ruptureAge > 6) || c.ruptureAge > 18) {
+        c.remains = c.health * c.reserve * TISSUE
+        c.health = 0
+      }
+      return
+    }
     c.age += dt
     this.grow(c)
     c.cooldown = Math.max(0, c.cooldown - dt)
@@ -593,7 +804,12 @@ class Pond {
     c.stamina = clamp(c.stamina + dt * (panic ? -0.12 : 0.071), 0, 1)
     let heading = c.angle + 0.65 * Math.sin(c.phase + this.time * 0.37)
     if (c.target && c.target.health !== 0 && c.target.value !== 0) {
-      const target = c.mode === 'hunting' || c.mode === 'feeding' ? huntPoint(c, c.target, this) : c.target
+      const target =
+        c.mode === 'feeding' && c.grip
+          ? preyInterior(c.target, c.grip.to)
+          : c.mode === 'hunting'
+          ? huntPoint(c, c.target, this)
+          : c.target
       const dx = offset(target.x - c.x, this.width),
         dy = offset(target.y - c.y, this.height)
       heading = Math.atan2(dy, dx)
@@ -617,7 +833,12 @@ class Pond {
       ? 0.47
       : 0.77
     const rate =
-      effort * (c.plan.flag ? 37 + 12 * c.genes.flagellum : 3 + 4.5 * c.plan.worm + 2.4 * c.genes.flagellum)
+      effort *
+      (c.plan.flag
+        ? 37 + 12 * c.genes.flagellum
+        : c.plan.bear
+        ? 3.45 + 1.1 * c.genes.flagellum
+        : 3 + 4.5 * c.plan.worm + 2.4 * c.genes.flagellum)
     // Resolve the nonreciprocal flagellar stroke within the outer clock.
     // Otherwise a fast beat aliases into an ineffective back-and-forth twitch.
     const strokes = c.plan.flag ? Math.max(1, Math.ceil((dt * rate) / 0.39)) : 1
@@ -645,6 +866,10 @@ class Pond {
       c.health += repair
       c.energy -= repair * c.reserve * (TISSUE + 0.14)
     }
+    if (this.phone && c.plan.fringe && !c.grip) {
+      // Coarse suspended food stands in for individually tracked bacteria.
+      c.energy = Math.min(c.reserve * 1.27, c.energy + dt * c.reserve * (0.0025 + 0.006 * c.cover))
+    }
     if (c.energy < 0) {
       c.energy = 0
       const remaining = Math.max(0, c.health - dt * 0.027),
@@ -658,10 +883,11 @@ class Pond {
       c.grazeIn = interval
       // A passing bacterium can enter the oral current even when the
       // organism was looking elsewhere. Rigid photosynthetic cells do not bite.
+      const microPrey = macroHunter(c) ? null : this.microbes
       const food =
         c.target?.value > 0 && touchesFood(c, c.target, this)
           ? c.target
-          : this.microbes.agents.find((f) => f.value > 0.012 && touchesFood(c, f, this)) ||
+          : microPrey?.agents.find((f) => f.value > 0.012 && touchesFood(c, f, this)) ||
             this.food.find((f) => f.value > 0.01 && touchesFood(c, f, this))
       if (food) {
         const eaten = Math.min(food.value, interval * (1.4 + 2.7 * c.genes.cilia))
@@ -673,7 +899,28 @@ class Pond {
   }
 
   consume(hunter, prey, amount, site) {
-    if (!edibleTrunk(prey, site.index, site.t)) return
+    if (prey.health <= 0 || !edibleTrunk(prey, site.index, site.t)) return 0
+    if (prey.ruptured) {
+      // A punctured single cell drains only while a real, aligned mouth
+      // seals its trunk wound. Contents left after release stay in the water.
+      const link = hunter.grip
+      if (link?.prey !== prey || link.to !== site || !link.feedingContact) return 0
+      const drained = Math.min(prey.health, amount)
+      const fraction = drained / Math.max(0.00001, prey.health)
+      for (let i = 0; i < prey.nodeCount; i++) prey.tissue[i] *= 1 - fraction
+      const stored = prey.energy * fraction
+      prey.health -= drained
+      prey.energy -= stored
+      hunter.energy = Math.min(
+        hunter.reserve * 1.27,
+        hunter.energy + 0.82 * (stored + drained * prey.reserve * TISSUE),
+      )
+      if (prey.health < 0.1) {
+        prey.remains = prey.health * prey.reserve * TISSUE
+        prey.health = 0
+      }
+      return drained
+    }
     const node = prey.nodes[site.index],
       center = node.parent + (site.index - node.parent) * site.t
     const lo = Math.max(0, Math.floor(center) - 1),
@@ -698,14 +945,24 @@ class Pond {
       hunter.reserve * 1.27,
       hunter.energy + 0.82 * (stored + wound * prey.reserve * TISSUE),
     )
-    if (prey.health < 0.32) {
-      // Unconsumed tissue becomes detritus when the damaged organism dies.
+    const localStock = prey.tissue[node.parent] * (1 - site.t) + prey.tissue[site.index] * site.t
+    // A ruptured single cell loses its membrane. Its unconsumed contents
+    // remain in the drop; they are not credited to the predator.
+    const ruptured = !prey.plan.worm && !prey.plan.bear && localStock < 0.47 - 0.11 * prey.genes.shell
+    if (ruptured) {
+      prey.ruptured = true
+      prey.ruptureAge = 0
+      prey.woundIndex = site.index
+      prey.mode = 'ruptured'
+    } else if (prey.health < 0.32) {
       prey.remains = prey.health * prey.reserve * TISSUE
       prey.health = 0
     }
+    return wound
   }
   bite(a, b, i, j, s, t, nx, ny) {
-    if (a.grip || a.cooldown || a.energy >= a.reserve || this.appetite(a, b) < 0.38) return
+    if (a.grip || a.cooldown || a.energy >= a.reserve || this.appetite(a, b) < (macroHunter(a) ? 0.25 : 0.38))
+      return
     const from = attach(a, i, s, nx, ny),
       to = attach(b, j, t, -nx, -ny)
     if (b.grip) {
@@ -714,7 +971,7 @@ class Pond {
       a.cooldown = 2
       return
     }
-    const link = { hunter: a, prey: b, from, to, strain: 0, miss: 0 }
+    const link = { hunter: a, prey: b, from, to, strain: 0, miss: 0, intake: 0 }
     this.grips.push(link)
     a.grip = b.grip = link
     a.target = b
@@ -729,11 +986,16 @@ class Pond {
         const b = this.cells[j],
           dx = offset(b.x - a.x, this.width),
           dy = offset(b.y - a.y, this.height)
-        if (a.health <= 0 || b.health <= 0 || dx * dx + dy * dy > (a.bound + b.bound) ** 2) continue
+        if (
+          a.health <= 0 ||
+          b.health <= 0 ||
+          dx * dx + dy * dy > (a.bound + b.bound + Math.max(captureReach(a), captureReach(b))) ** 2
+        )
+          continue
         const hits = contact(a, b, dx, dy)
         if (!hits) continue
         const h = hits.separation
-        if (h.depth > 0.35) {
+        if (h && h.depth > 0.35) {
           if (a.stalk) a.stalk.contract = 1
           if (b.stalk) b.stalk.contract = 1
         }
@@ -741,7 +1003,7 @@ class Pond {
           hb = hits.mealB
         if (ha) this.bite(a, b, ha.i, ha.j, ha.s, ha.t, ha.nx, ha.ny)
         if (hb) this.bite(b, a, hb.j, hb.i, hb.t, hb.s, -hb.nx, -hb.ny)
-        correct(a, b, h.nx, h.ny, h.ax, h.ay, h.bx, h.by, h.depth * 0.83, this)
+        if (h) correct(a, b, h.nx, h.ny, h.ax, h.ay, h.bx, h.by, h.depth * 0.83, this)
       }
     }
   }
@@ -754,33 +1016,48 @@ class Pond {
     const dx = offset(b.x + pb.x - a.x - pa.x, this.width),
       dy = offset(b.y + pb.y - a.y - pa.y, this.height),
       d = Math.hypot(dx, dy)
-    const n = b.nodes[link.to.index],
-      prev = b.nodes[n.parent],
-      t = link.to.t
-    const cx = offset(b.x + prev.wx + (n.wx - prev.wx) * t - a.x - pa.x, this.width)
-    const cy = offset(b.y + prev.wy + (n.wy - prev.wy) * t - a.y - pa.y, this.height)
+    const core = preyInterior(b, link.to)
+    const cx = offset(core.x - a.x - pa.x, this.width),
+      cy = offset(core.y - a.y - pa.y, this.height)
     const cd = Math.max(0.01, Math.hypot(cx, cy)),
-      reach = clamp(Math.min(a.width, b.width) * 0.15, 0.7, 3.4)
+      contactGap = clamp(Math.min(a.width, b.width) * 0.135, 0.65, 2.8)
     const aligned = mouthSide(a, link.from.index, link.from.t, cx / cd, cy / cd)
-    const fresh = edibleTrunk(b, link.to.index, t)
-    const taking = aligned && fresh && d <= reach && a.health > 0 && b.health > 0
+    const fresh = edibleTrunk(b, link.to.index, link.to.t)
     const leverage =
       ((0.5 + a.genes.jaw) * Math.sqrt((a.length * a.width) / (b.length * b.width))) /
       (0.66 + b.genes.shell * 0.66)
+    const stretchLimit = clamp(contactGap * (3.5 + Math.min(2, leverage)) + captureReach(a), 3.2, 13)
+    let gap = d
+    // Resolve a loaded attachment before measuring feeding contact. A body
+    // stroke can stretch the grip, but cannot feed across the transient gap.
+    if (aligned && fresh && d > 0.001 && d < stretchLimit) {
+      correct(a, b, dx / d, dy / d, pa.x, pa.y, pb.x, pb.y, -d * 0.92, this)
+      const restoredA = anchor(a, link.from),
+        restoredB = anchor(b, link.to)
+      gap = Math.hypot(
+        offset(b.x + restoredB.x - a.x - restoredA.x, this.width),
+        offset(b.y + restoredB.y - a.y - restoredA.y, this.height),
+      )
+    }
+    const taking = aligned && fresh && gap <= contactGap && a.health > 0 && b.health > 0
+    link.feedingContact = taking
     link.miss = taking ? 0 : link.miss + dt
     if (taking) {
-      if (d > 0.001) correct(a, b, dx / d, dy / d, pa.x, pa.y, pb.x, pb.y, -d * 0.77, this)
       link.strain +=
-        (dt * (0.024 + 0.24 * d + 0.12 * b.cover * b.plan.lobe + 0.04 * Math.abs(b.spin - a.spin))) / leverage
-      this.consume(a, b, dt * (0.012 + 0.042 * leverage), link.to)
+        (dt * (0.017 + 0.075 * d + 0.1 * b.cover * b.plan.lobe + 0.022 * Math.abs(b.spin - a.spin))) /
+        leverage
+      const pump = b.ruptured
+        ? 0.13 + (0.17 * leverage) / (1 + leverage)
+        : 0.02 + (0.062 * leverage) / (0.85 + leverage)
+      link.intake = (link.intake || 0) + (this.consume(a, b, dt * pump, link.to) || 0)
     }
     if (
       fresh &&
       a.health > 0 &&
       b.health > 0 &&
       link.strain < 1 &&
-      link.miss < 0.13 &&
-      d < reach * 2.4 &&
+      link.miss < (aligned ? 0.17 : 0.1) &&
+      d < stretchLimit &&
       a.energy < a.reserve * 1.14
     )
       return true
@@ -823,8 +1100,21 @@ class Pond {
 
   step(dt) {
     this.time += dt
+    if (this.time >= this.nextSediment) this.receiveRestingStage()
+    if (this.time >= this.nextBear) {
+      this.addWaterBear()
+      this.scheduleBearVisit()
+    }
+    for (const c of this.remnants) {
+      c.fade = Math.max(0, c.fade - dt * 0.27)
+      const flow = this.fluid.sample(c.x, c.y, this.scratch)
+      c.x = wrap(c.x + flow.x * dt, this.width)
+      c.y = wrap(c.y + flow.y * dt, this.height)
+      for (let i = 0; i < c.nodeCount; i++) c.nodes[i].r *= Math.exp(-dt * 0.24)
+    }
+    this.remnants = this.remnants.filter((c) => c.fade > 0)
     this.fluid.step(dt)
-    this.microbes.step(this, dt)
+    this.microbes?.step(this, dt)
     this.driftPlantMatter(dt)
     this.foodClock += dt * (0.82 + 0.3 * Math.sin(this.time * 0.049))
     while (this.foodClock >= 1) {
@@ -848,6 +1138,10 @@ class Pond {
       const c = this.cells[i]
       if (c.health <= 0) {
         // Only the remaining reserve becomes food. Consumed tissue is already accounted for.
+        if (c.remains > 0) {
+          c.fade = 0.86
+          this.remnants.push(c)
+        }
         let left = (c.energy + (c.remains || 0)) * 0.82
         while (left > 0.05 && this.food.length < FOOD_LIMIT) {
           const amount = Math.min(2.5, left)
@@ -861,6 +1155,8 @@ class Pond {
           )
         }
       } else if (
+        !c.ruptured &&
+        !c.plan.bear &&
         c.energy > c.reserve * 1.07 &&
         c.age > 20 &&
         !c.grip &&
@@ -873,13 +1169,21 @@ class Pond {
       } else c.splitIn = Math.max(0, c.splitIn - dt)
     }
     this.cells = this.cells.filter((c) => c.health > 0)
+    this.hatchRestingStages(area, budget)
     this.food = this.food.filter((f) => f.value > 0.01)
   }
 
   resize(w, h) {
     const sx = w / this.width,
       sy = h / this.height
-    for (const list of [this.cells, this.food, this.beds, this.silt, this.microbes.agents])
+    for (const list of [
+      this.cells,
+      this.remnants,
+      this.food,
+      this.beds,
+      this.silt,
+      this.microbes?.agents || [],
+    ])
       for (const item of list) {
         item.x *= sx
         item.y *= sy
@@ -889,9 +1193,16 @@ class Pond {
         c.stalk.x *= sx
         c.stalk.y *= sy
       }
+    for (const c of this.cells)
+      if (c.feet)
+        for (const foot of c.feet)
+          if (foot.anchorX !== null) {
+            foot.anchorX *= sx
+            foot.anchorY *= sy
+          }
     this.width = w
     this.height = h
     this.fluid = new Fluid(w, h)
-    this.microbes.bind(this)
+    this.microbes?.bind(this)
   }
 }
