@@ -386,24 +386,43 @@ test('a rare arrival and the guaranteed sighting use one water bear with four id
     assert(c.feet[i].planted)
   }
   for (const leg of dimensions) leg.forEach((v, i) => assert(Math.abs(v - dimensions[0][i]) < 1e-6))
-  // One guaranteed initial individual; later immigration can admit a second.
+  assert.equal(p.nextBear, Infinity)
+  assert.equal(p.addWaterBear('edge'), null)
+  // An overdue arrival also leaves the current individual in place.
   p.nextBear = 0
   p.step(1 / 30)
-  assert.equal(p.cells.filter((c) => c.plan.bear).length, 2)
-  p.nextBear = 0
-  p.step(1 / 30)
-  assert.equal(p.cells.filter((c) => c.plan.bear).length, 2)
+  assert.deepEqual(p.cells.filter((c) => c.plan.bear), [c])
+  assert.equal(p.nextBear, Infinity)
   let starts = 0,
     example
   for (let seed = 0; seed < 420; seed++) {
     const drop = new Pond(1000, 560, seed)
-    if (drop.cells.some((c) => c.plan.bear)) starts++
-    else example = drop
+    if (drop.cells.some((c) => c.plan.bear)) {
+      starts++
+      assert.equal(drop.nextBear, Infinity)
+    } else {
+      example = drop
+      assert(Number.isFinite(drop.nextBear) && drop.nextBear >= 20)
+    }
   }
   assert(starts > 105 && starts < 174)
-  example.nextBear = 0
+  example.time = example.nextBear
+  example.step(1 / 30)
+  const [visitor] = example.cells.filter((c) => c.plan.bear)
+  assert(visitor.entry)
+  assert.equal(example.nextBear, Infinity)
+  assert.equal(example.addWaterBear('edge'), null)
+
+  visitor.health = 0
+  visitor.energy = 0
+  visitor.ruptured = true
+  example.step(1 / 30)
+  assert(!example.cells.includes(visitor))
+  assert(Number.isFinite(example.nextBear) && example.nextBear >= example.time + 20)
+  example.time = example.nextBear
   example.step(1 / 30)
   assert.equal(example.cells.filter((c) => c.plan.bear).length, 1)
+  assert.equal(example.nextBear, Infinity)
 })
 
 test('water bears make forward progress and their stance claws support their weight', () => {
@@ -818,9 +837,10 @@ test('free amoebae capture living prey with their deforming surface', () => {
 })
 
 test('display interpolation preserves the solver, blends joints, and respects real and periodic edges', () => {
-  const p = new Pond(500, 900, 21, { tardigrade: true }),
+  const p = new Pond(500, 900, 21),
     frames = new SlideFrames(),
     c = p.cells[0]
+  p.cells = [c]
   c.x = 499
   c.y = 30
   c.angle = 3.13

@@ -402,10 +402,9 @@ class Pond {
     }))
     this.scratch = { x: 0, y: 0 }
     this.microbes = new MicrobialWater(this, sampleFraction)
-    // Sporadic arrivals from the surrounding moss or sediment. The guaranteed
-    // sample uses exactly the same animal and locomotion as an ordinary arrival.
+    // A drop has room for a single water bear. Only an empty field waits for a visitor.
     if (options.tardigrade || r() < 1 / 3) this.addWaterBear(options.tardigrade ? 'center' : 'resident')
-    this.scheduleBearVisit()
+    else this.scheduleBearVisit()
     this.nextSediment = 12 + r() * 45
   }
 
@@ -455,13 +454,11 @@ class Pond {
   }
 
   scheduleBearVisit() {
-    const occupied = this.cells.some((c) => c.plan.bear && c.health > 0)
-    const interval = occupied ? 365 : 110,
-      minimum = occupied ? 40 : 20
-    this.nextBear = this.time + minimum - Math.log(Math.max(1e-8, 1 - this.random())) * interval
+    this.nextBear = this.time + 20 - Math.log1p(-this.random()) * 110
   }
   addWaterBear(placement = 'resident') {
-    if (this.cells.filter((c) => c.plan.bear && c.health > 0).length >= 2) return null
+    this.nextBear = Infinity
+    if (this.cells.some((c) => c.plan.bear && c.health > 0)) return null
     const r = this.random,
       genes = founderGenes(r, 'tardigrade')
     const candidates = this.beds.filter((b) => !b.loose)
@@ -1316,10 +1313,7 @@ class Pond {
   step(dt) {
     this.time += dt
     if (this.time >= this.nextSediment) this.receiveRestingStage()
-    if (this.time >= this.nextBear) {
-      this.addWaterBear('edge')
-      this.scheduleBearVisit()
-    }
+    if (this.time >= this.nextBear) this.addWaterBear('edge')
     for (const c of this.remnants) {
       c.fade = Math.max(0, c.fade - dt * 0.27)
       const flow = this.fluid.sample(c.x, c.y, this.scratch)
@@ -1352,6 +1346,7 @@ class Pond {
     for (let i = 0; i < n; i++) {
       const c = this.cells[i]
       if (c.health <= 0) {
+        if (c.plan.bear) this.scheduleBearVisit()
         // Only the remaining reserve becomes food. Consumed tissue is already accounted for.
         if (c.remains > 0) {
           c.fade = 0.86
