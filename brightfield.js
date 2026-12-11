@@ -107,13 +107,13 @@ void main(){
 }`
 
 const plantVertex = `#version 300 es
-uniform vec4 bounds, pose;
+uniform vec4 bounds, pose, atlasUV;
 uniform vec2 viewSize;
 out vec2 uv, local;
 void main(){
   vec2 corner=vec2(gl_VertexID&1,gl_VertexID>>1);
   local=bounds.xy+corner*bounds.zw;
-  uv=vec2(corner.x,1.-corner.y);
+  uv=atlasUV.xy+vec2(corner.x,1.-corner.y)*atlasUV.zw;
   vec2 screen=pose.xy+mat2(pose.z,pose.w,-pose.w,pose.z)*local;
   gl_Position=vec4(screen/viewSize*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
 }`
@@ -142,6 +142,58 @@ void main(){
   pixel=vec4(mix(vec3(1.),color,1.-.80*loss),1.);
 }`
 
+// A periodic stem has the same artwork on every side of the glass. Pack the
+// visible pieces into padded pages to avoid a canvas-to-GPU transfer per stem.
+function plantPages(pond, view, ratio) {
+  const plants = new Map()
+  for (const piece of visibleFixedBeds(pond, view)) {
+    if (!plants.has(piece.b)) plants.set(piece.b, [])
+    plants.get(piece.b).push(piece)
+  }
+  const side = 2048,
+    gap = 4
+  const pages = []
+  let page,
+    x = 0,
+    y = 0,
+    rowHeight = 0
+  function pack(pieces, left, top, right, bottom) {
+    const width = Math.ceil((right - left) * ratio),
+      height = Math.ceil((bottom - top) * ratio)
+    const w = Math.ceil((width + 2 * gap) / 4) * 4,
+      h = Math.ceil((height + 2 * gap) / 4) * 4
+    if (x + w > side) {
+      x = 0
+      y += rowHeight
+      rowHeight = 0
+    }
+    if (!page || page.width > side || page.height > side || y + h > side || (w > side && page.tiles.length)) {
+      page = { width: 0, height: 0, tiles: [] }
+      pages.push(page)
+      x = y = rowHeight = 0
+    }
+    page.tiles.push({ pieces, left, top, width, height, x: x + gap, y: y + gap })
+    page.width = Math.max(page.width, x + w)
+    page.height = Math.max(page.height, y + h)
+    x += w
+    rowHeight = Math.max(rowHeight, h)
+  }
+  for (const pieces of plants.values()) {
+    const left = Math.min(...pieces.map((p) => p.left)),
+      top = Math.min(...pieces.map((p) => p.top))
+    const right = Math.max(...pieces.map((p) => p.right)),
+      bottom = Math.max(...pieces.map((p) => p.bottom))
+    const area = pieces.reduce((sum, p) => sum + (p.right - p.left) * (p.bottom - p.top), 0)
+    if (
+      pieces.length > 1 &&
+      ((right - left) * (bottom - top) > area * 1.2 || Math.max(right - left, bottom - top) * ratio > side)
+    ) {
+      for (const p of pieces) pack([p], p.left, p.top, p.right, p.bottom)
+    } else pack(pieces, left, top, right, bottom)
+  }
+  return pages
+}
+
 // Expose the stationary material once. Moving tissue samples the finished field.
 class BrightfieldPlate {
   constructor(gl, focalTexture) {
@@ -161,7 +213,7 @@ class BrightfieldPlate {
     gl.useProgram(this.plants)
     gl.uniform1i(gl.getUniformLocation(this.plants, 'plant'), 1)
     this.plantUniforms = {}
-    for (const name of ['heightPlane', 'pattern', 'density', 'bounds', 'pose', 'viewSize'])
+    for (const name of ['heightPlane', 'pattern', 'density', 'bounds', 'pose', 'viewSize', 'atlasUV'])
       this.plantUniforms[name] = gl.getUniformLocation(this.plants, name)
     gl.bindTexture(gl.TEXTURE_2D, this.distant)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
@@ -170,7 +222,7 @@ class BrightfieldPlate {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
   }
 
-  expose(ctx, distant, pond, view) {
+  *exposurePasses(ctx, distant, pond, view, keepOnGPU) {
     const seed = pond.seed
     const gl = this.gl
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
@@ -196,19 +248,50 @@ class BrightfieldPlate {
       ratio = ctx.canvas.width / view.width
     gl.uniform2f(u.viewSize, view.width, view.height)
     gl.uniform1f(u.density, ratio)
-    const scratch = document.createElement('canvas')
-    visibleFixedBeds(pond, view, (b, x, y, co, si, left, top, right, bottom) => {
-      const image = plantRaster(b, ratio, left, top, right, bottom, scratch, true)
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image.canvas)
+    const scratch = slideCanvas()
+    const ink = scratch.getContext('2d', { alpha: false })
+    for (const page of plantPages(pond, view, ratio)) {
+      scratch.width = page.width
+      scratch.height = page.height
+      ink.fillStyle = '#fff'
+      ink.fillRect(0, 0, page.width, page.height)
+      ink.globalCompositeOperation = 'multiply'
+      for (const tile of page.tiles) {
+        ink.save()
+        ink.beginPath()
+        ink.rect(tile.x, tile.y, tile.width, tile.height)
+        ink.clip()
+        ink.setTransform(ratio, 0, 0, ratio, tile.x - tile.left * ratio, tile.y - tile.top * ratio)
+        drawBed(ink, { ...tile.pieces[0].b, angle: 0 }, 0, 0)
+        ink.restore()
+        yield
+      }
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, scratch)
       gl.generateMipmap(gl.TEXTURE_2D)
-      gl.uniform4f(u.bounds, left, top, image.width, image.height)
-      gl.uniform4f(u.pose, x - view.left, y - view.top, co, si)
-      gl.uniform3f(u.heightPlane, b.z, b.dzdx, b.dzdy)
-      gl.uniform2f(u.pattern, b.seed % 719, (b.seed >>> 12) % 863)
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-    })
+      for (const tile of page.tiles) {
+        const b = tile.pieces[0].b
+        gl.uniform3f(u.heightPlane, b.z, b.dzdx, b.dzdy)
+        gl.uniform2f(u.pattern, b.seed % 719, (b.seed >>> 12) % 863)
+        for (const p of tile.pieces) {
+          const w = p.right - p.left,
+            h = p.bottom - p.top
+          gl.uniform4f(u.bounds, p.left, p.top, w, h)
+          gl.uniform4f(u.pose, p.x - view.left, p.y - view.top, p.co, p.si)
+          gl.uniform4f(
+            u.atlasUV,
+            (tile.x + (p.left - tile.left) * ratio) / page.width,
+            1 - (tile.y + (p.bottom - tile.top) * ratio) / page.height,
+            (w * ratio) / page.width,
+            (h * ratio) / page.height,
+          )
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
+        }
+      }
+      yield
+    }
     scratch.width = scratch.height = 0
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    if (keepOnGPU) return
     // Keep the exposed substrate on the GPU as the transmitted light under each cell.
     gl.activeTexture(gl.TEXTURE0)
     gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
@@ -217,5 +300,71 @@ class BrightfieldPlate {
     ctx.globalCompositeOperation = 'copy'
     ctx.drawImage(gl.canvas, 0, 0)
     ctx.restore()
+  }
+}
+
+function slideContext(canvas, preserveDrawingBuffer = false) {
+  return canvas.getContext('webgl2', {
+    alpha: true,
+    antialias: false,
+    premultipliedAlpha: true,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer,
+  })
+}
+
+class SlideOptics {
+  constructor(gl) {
+    this.gl = gl
+    this.tex = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, this.tex)
+    for (const param of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
+      gl.texParameteri(gl.TEXTURE_2D, param, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
+    this.plate = new BrightfieldPlate(gl, this.tex)
+  }
+  substrate(canvas) {
+    const gl = this.gl
+    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
+    gl.activeTexture(gl.TEXTURE0)
+    gl.bindTexture(gl.TEXTURE_2D, this.tex)
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, canvas)
+  }
+}
+
+// A spare slide uses the same plate renderer as the visible slide. Its work
+// can run to completion in a worker or in small passes on older browsers.
+class SlideFieldBaker {
+  *paint({ sample, view, width, height, gpu }, transfer = false) {
+    if (gpu && (!this.optics || this.optics.gl.isContextLost())) {
+      // The local fallback yields between passes on this private surface.
+      const gl = slideContext(slideCanvas(), !transfer)
+      if (!gl) throw new Error('Background WebGL is unavailable')
+      this.optics = new SlideOptics(gl)
+    }
+    const optics = gpu ? this.optics : null
+    if (optics) {
+      const surface = optics.gl.canvas
+      if (surface.width !== width) surface.width = width
+      if (surface.height !== height) surface.height = height
+    }
+    const field = slideCanvas()
+    field.width = width
+    field.height = height
+    const ctx = field.getContext('2d', { alpha: false })
+    const sx = width / view.width,
+      sy = height / view.height
+    ctx.setTransform(sx, 0, 0, sy, -view.left * sx, -view.top * sy)
+    yield* substratePasses(ctx, sample, optics, view, transfer && gpu)
+    if (optics?.gl.isContextLost()) throw new Error('Background WebGL context lost')
+    if (transfer) {
+      const image = (optics ? optics.gl.canvas : field).transferToImageBitmap()
+      field.width = field.height = 0
+      return image
+    }
+    return field
   }
 }

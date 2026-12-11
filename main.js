@@ -18,17 +18,14 @@ const phone = isPhoneScreen(
 const forceWaterBear = new URLSearchParams(location.search).get('tardigrade') === '1'
 const stepTime = 1 / 30,
   displayTime = 1000 / 60
+const upcoming = new SlideQueue(presentSlide)
 let pond,
-  incoming,
-  preparedField,
   view,
   tissue = Tissue.open(tissueCanvas),
   poses = new SlideFrames()
 let lastTime = null,
   nextPaint = null,
   remainder = 0,
-  settlingSteps = 0,
-  settlingTimer = 0,
   frame = 0,
   resizeKey = '',
   resizeTimer
@@ -37,8 +34,8 @@ let slideChange = 'idle'
 
 function wipeSlide(leaving, finished) {
   const duration = leaving ? 240 : 310
-  let previous,
-    elapsed = 0
+  let previous = performance.now(),
+    elapsed = leaving ? displayTime / 2 : 0
   function position(progress) {
     const t = progress * progress * (3 - 2 * progress)
     const cover = leaving ? 1 - t : -t
@@ -49,14 +46,29 @@ function wipeSlide(leaving, finished) {
   function advance(now) {
     // Start on the first display frame. A busy first paint on WebKit must not
     // count as a whole transition while the cover is still on the glass.
-    if (previous !== undefined) elapsed += Math.min(now - previous, 40)
+    elapsed += clamp(now - previous, 0, 40)
     previous = now
     position(Math.min(1, elapsed / duration))
     if (elapsed < duration) requestAnimationFrame(advance)
     else finished()
   }
-  position(0)
+  position(elapsed / duration)
   slideCover.hidden = false
+  if (leaving && slideCover.animate) {
+    // Both layers are already on screen. Let the compositor carry the
+    // outgoing glass even if the simulation briefly misses a frame.
+    const timing = { duration: duration - elapsed, easing: 'cubic-bezier(.333,0,.667,1)', fill: 'forwards' }
+    const cover = slideCover.animate({ transform: [slideCover.style.transform, 'translateX(0%)'] }, timing)
+    const drift = slideField.animate({ transform: [slideField.style.transform, 'translateX(-3%)'] }, timing)
+    const complete = () => {
+      position(1)
+      cover.cancel()
+      drift.cancel()
+      finished()
+    }
+    cover.finished.then(complete, complete)
+    return
+  }
   requestAnimationFrame(advance)
 }
 
@@ -64,8 +76,14 @@ document.querySelector('.new-slide').addEventListener('click', (event) => {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
   if (!view || slideChange !== 'idle') return
-  slideChange = 'preparing'
-  prepareSlide()
+  // Start moving on this tap. Preparing a pond never runs on the input path.
+  slideChange = 'leaving'
+  wipeSlide(true, () =>
+    requestAnimationFrame(() => {
+      slideChange = 'covered'
+      presentSlide()
+    }),
+  )
 })
 
 function revealSlide() {
@@ -105,9 +123,7 @@ function fit() {
   resizeKey = key
   view = slideView(rect.width, rect.height, phone)
   const { width: w, height: h } = view
-  for (const sample of [pond, incoming]) {
-    if (sample && Math.abs(sample.width - w) + Math.abs(sample.height - h) > 1e-6) sample.resize(w, h)
-  }
+  if (pond && Math.abs(pond.width - w) + Math.abs(pond.height - h) > 1e-6) pond.resize(w, h)
   const ratio = drawingRatio(rect.width, rect.height, dpr)
   for (const canvas of [substrate, waterCanvas, tissueCanvas]) {
     canvas.width = Math.max(1, Math.round(rect.width * ratio))
@@ -119,80 +135,35 @@ function fit() {
   if (pond) {
     poses = new SlideFrames()
     drawField()
-  } else if (!incoming) prepareSlide()
+  }
+  configureSlides()
 }
 function queueFit() {
   clearTimeout(resizeTimer)
   resizeTimer = setTimeout(fit, 70)
 }
-function prepareSlide() {
-  clearTimeout(settlingTimer)
-  incoming = new Pond(view.width, view.height, crypto.getRandomValues(new Uint32Array(1))[0], {
-    tardigrade: forceWaterBear,
-  })
-  settlingSteps = Math.round(4 / stepTime)
-  settle()
-}
-
-function settle() {
-  if (!incoming || document.hidden) return
-  // Warm up the incoming drop while the current one is still moving.
-  const deadline = performance.now() + 8
-  while (settlingSteps > 0) {
-    incoming.step(stepTime)
-    settlingSteps--
-    if (performance.now() >= deadline) break
-  }
-  if (settlingSteps > 0) {
-    settlingTimer = setTimeout(settle, 0)
-    return
-  }
-  if (slideChange === 'preparing' && pond) startWipe()
-  else if (slideChange !== 'leaving') presentSlide()
-}
-
-function startWipe() {
-  // Bake the new substrate before moving the cover. The current slide stays
-  // on screen while a plant-heavy field is being drawn.
-  const canvas = document.createElement('canvas')
-  canvas.width = substrate.width
-  canvas.height = substrate.height
-  const ctx = canvas.getContext('2d', { alpha: false })
-  ctx.setTransform(ground.getTransform())
-  drawSubstrate(ctx, incoming, tissue, view)
-  if (tissue) {
-    tissue.substrate(substrate)
-    tissue.draw(poses.sample(pond, Math.min(1, remainder / stepTime)), view)
-  }
-  preparedField = { canvas, view, renderer: tissue }
-  slideChange = 'leaving'
-  wipeSlide(true, () =>
-    requestAnimationFrame(() => {
-      slideChange = 'covered'
-      presentSlide()
-    }),
-  )
+function configureSlides() {
+  if (view)
+    upcoming.configure(view, substrate.width, substrate.height, Boolean(tissue), !pond, forceWaterBear)
 }
 
 function presentSlide() {
-  if (!incoming || document.hidden) return
-  pond = incoming
-  incoming = null
+  if (document.hidden || slideChange === 'leaving' || (pond && slideChange !== 'covered')) return
+  const slide = upcoming.take()
+  if (!slide) return
+  pond = slide.pond
   poses = new SlideFrames()
-  if (preparedField?.view === view && preparedField.renderer === tissue) {
+  if (slide.field) {
     ground.save()
     ground.resetTransform()
     ground.globalCompositeOperation = 'copy'
-    ground.drawImage(preparedField.canvas, 0, 0)
+    ground.drawImage(slide.field, 0, 0)
     ground.restore()
-    if (tissue) tissue.substrate(preparedField.canvas)
+    releaseField(slide.field)
+    // Upload from the display canvas so WebGL applies its normal Y flip.
+    if (tissue) tissue.substrate(substrate)
     paint()
   } else drawField()
-  if (preparedField) {
-    preparedField.canvas.width = preparedField.canvas.height = 0
-    preparedField = null
-  }
-  if (slideChange === 'preparing') slideChange = 'covered'
   revealSlide()
   resume()
 }
@@ -229,16 +200,18 @@ tissueCanvas.addEventListener('webglcontextlost', (event) => {
   event.preventDefault()
   tissue = null
   paint()
+  configureSlides()
 })
 tissueCanvas.addEventListener('webglcontextrestored', () => {
   tissue = Tissue.open(tissueCanvas)
   if (pond) drawField()
+  configureSlides()
 })
 new ResizeObserver(queueFit).observe(stage)
 window.addEventListener('resize', queueFit)
 document.addEventListener('visibilitychange', () => {
-  clearTimeout(settlingTimer)
   resume()
-  settle()
+  upcoming.schedule()
+  presentSlide()
 })
 fit()

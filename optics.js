@@ -1,5 +1,9 @@
 'use strict'
 
+function slideCanvas() {
+  return typeof document === 'undefined' ? new OffscreenCanvas(1, 1) : document.createElement('canvas')
+}
+
 function ellipse(ctx, x, y, rx, ry, angle = 0) {
   ctx.moveTo(x + rx * Math.cos(angle), y + rx * Math.sin(angle))
   ctx.ellipse(x, y, rx, ry, angle, 0, TAU)
@@ -636,7 +640,7 @@ function drawBed(ctx, b, x, y) {
 // Filter the high-resolution specimen before compositing it onto the slide.
 // Convolve premultiplied color when native canvas filters are unavailable.
 function softenArtwork(source, sigma) {
-  const canvas = document.createElement('canvas')
+  const canvas = slideCanvas()
   const ctx = canvas.getContext('2d')
   if ('filter' in ctx) {
     canvas.width = source.width
@@ -653,7 +657,7 @@ function softenArtwork(source, sigma) {
   const h = (canvas.height = Math.max(1, Math.ceil(source.height * scale)))
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(source, 0, 0, w, h)
-  const scratch = document.createElement('canvas')
+  const scratch = slideCanvas()
   scratch.width = w
   scratch.height = h
   const temporary = scratch.getContext('2d')
@@ -682,25 +686,13 @@ function focusLoss(z) {
 
 // The microscope is orthographic. Height varies continuously across a tilted
 // specimen. Interpolate nearby blur radii and transmitted contrast along that slope.
-function plantRaster(
-  b,
-  ratio,
-  left,
-  top,
-  right,
-  bottom,
-  source = document.createElement('canvas'),
-  white = false,
-) {
+function plantRaster(b, ratio, left, top, right, bottom) {
+  const source = slideCanvas()
   source.width = Math.max(1, Math.ceil((right - left) * ratio))
   source.height = Math.max(1, Math.ceil((bottom - top) * ratio))
   const width = source.width / ratio,
     height = source.height / ratio
-  const local = source.getContext('2d', { alpha: !white })
-  if (white) {
-    local.fillStyle = '#fff'
-    local.fillRect(0, 0, source.width, source.height)
-  }
+  const local = source.getContext('2d')
   local.setTransform(ratio, 0, 0, ratio, -left * ratio, -top * ratio)
   local.globalCompositeOperation = 'multiply'
   drawBed(local, { ...b, angle: 0 }, 0, 0)
@@ -724,7 +716,7 @@ function plantArtwork(b, ratio, left, top, right, bottom) {
     }
     return result
   }
-  const output = document.createElement('canvas')
+  const output = slideCanvas()
   output.width = source.width
   output.height = source.height
   const out = output.getContext('2d')
@@ -737,7 +729,7 @@ function plantArtwork(b, ratio, left, top, right, bottom) {
     let part
     if (amount * ratio > 0.25) part = softenArtwork(source, amount * ratio)
     else {
-      part = document.createElement('canvas')
+      part = slideCanvas()
       part.width = source.width
       part.height = source.height
       part.getContext('2d').drawImage(source, 0, 0)
@@ -775,7 +767,8 @@ function placePlant(ctx, b, x, y, image) {
   ctx.restore()
 }
 
-function visibleFixedBeds(pond, view, visit) {
+function visibleFixedBeds(pond, view) {
+  const visible = []
   for (const b of pond.beds) {
     if (b.loose) continue
     bedImages(
@@ -801,17 +794,25 @@ function visibleFixedBeds(pond, view, visit) {
         const top = Math.max(g.top, cy - ry) - 5,
           bottom = Math.min(g.bottom, cy + ry) + 5
         if (right <= left || bottom <= top) return
-        visit(b, x, y, co, si, left, top, right, bottom)
+        visible.push({ b, x, y, co, si, left, top, right, bottom })
       },
     )
   }
+  return visible
 }
 
 function drawSubstrate(ctx, pond, optics, view) {
+  const passes = substratePasses(ctx, pond, optics, view)
+  while (!passes.next().done) {
+    // The visible slide is being painted synchronously.
+  }
+}
+
+function* substratePasses(ctx, pond, optics, view, keepOnGPU = false) {
   const w = pond.width,
     h = pond.height,
     rng = randomStream(pond.seed ^ 0x54e191)
-  const soft = document.createElement('canvas')
+  const soft = slideCanvas()
   const sx = ctx.canvas.width / view.width,
     sy = ctx.canvas.height / view.height
   // Include material just outside the glass so its blur can enter the view.
@@ -842,9 +843,10 @@ function drawSubstrate(ctx, pond, optics, view) {
     if (i % 3 === 0) diatom(ctx, x + 6, y - 3, 2 + rng() * 6, rng() * TAU, rng, 0.7)
   }
   settledDebris(ctx, distant, pond)
+  yield
   if (optics) {
     optics.substrate(ctx.canvas)
-    optics.plate.expose(ctx, soft, pond, view)
+    yield* optics.plate.exposurePasses(ctx, soft, pond, view, keepOnGPU)
   } else {
     const blurred = softenArtwork(soft, 0.74 * sx)
     ctx.imageSmoothingQuality = 'high'
@@ -852,11 +854,12 @@ function drawSubstrate(ctx, pond, optics, view) {
     ctx.drawImage(blurred, left, top, right - left, bottom - top)
     blurred.width = blurred.height = 0
     ctx.globalAlpha = 1
-    visibleFixedBeds(pond, view, (b, x, y, co, si, left, top, right, bottom) => {
+    for (const { b, x, y, left, top, right, bottom } of visibleFixedBeds(pond, view)) {
       const image = plantArtwork(b, sx, left, top, right, bottom)
       placePlant(ctx, b, x, y, image)
       image.canvas.width = image.canvas.height = 0
-    })
+      yield
+    }
   }
   ctx.restore()
   soft.width = soft.height = 0
@@ -1162,7 +1165,7 @@ function drawRim2D(ctx, c, hull) {
   }
   const w = Math.max(1, Math.ceil((right - left) * scale)),
     h = Math.max(1, Math.ceil((bottom - top) * scale))
-  tissueRimCanvas ||= document.createElement('canvas')
+  tissueRimCanvas ||= slideCanvas()
   if (w > tissueRimCanvas.width) tissueRimCanvas.width = Math.ceil(w / 32) * 32
   if (h > tissueRimCanvas.height) tissueRimCanvas.height = Math.ceil(h / 32) * 32
   const mask = tissueRimCanvas.getContext('2d')

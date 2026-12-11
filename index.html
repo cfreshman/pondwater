@@ -20,18 +20,22 @@
     #slide-field, #slide-cover { position: absolute; inset: 0; }
     #slide-cover { background: #000; pointer-events: none; }
     canvas { position: absolute; inset: 0; display: block; width: 100%; height: 100%; pointer-events: none; }
-    .corner-link {
+    .slide-links {
       position: fixed;
+      right: env(safe-area-inset-right, 0px);
       bottom: env(safe-area-inset-bottom, 0px);
       z-index: 1;
-      padding: 14px 12px;
+      display: flex;
+    }
+    .corner-link {
+      padding: 14px 8px;
       font: 12px/16px ui-monospace, SFMono-Regular, Menlo, monospace;
       color: #39453e;
       text-underline-offset: 2px;
       text-shadow: 0 0 3px #e3e5da;
     }
-    .new-slide { left: env(safe-area-inset-left, 0px); }
-    .credit { right: env(safe-area-inset-right, 0px); }
+    .credit { padding-right: 12px; }
+    .new-slide { touch-action: manipulation; }
     .corner-link:focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
   </style>
   <script defer src="mechanics.js"></script>
@@ -43,6 +47,7 @@
   <script defer src="brightfield.js"></script>
   <script defer src="tissue.js"></script>
   <script defer src="frames.js"></script>
+  <script defer src="slides.js"></script>
   <script defer src="main.js"></script>
 </head>
 <body>
@@ -54,7 +59,9 @@
     </div>
     <div id="slide-cover" aria-hidden="true" hidden></div>
   </main>
-  <a class="corner-link new-slide" href="">new slide</a>
-  <a class="corner-link credit" href="https://freshman.dev/">freshman.dev</a>
+  <div class="slide-links">
+    <a class="corner-link new-slide" href="">new slide</a>
+    <a class="corner-link credit" href="https://freshman.dev/">freshman.dev</a>
+  </div>
 </body>
 </html>

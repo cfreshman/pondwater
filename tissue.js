@@ -299,15 +299,9 @@ void main(){
   pixel=vec4(clamp(field+change/opacity,0.,1.),coverage*visibility*opacity);
 }`
 
-class Tissue {
+class Tissue extends SlideOptics {
   static open(canvas) {
-    const gl = canvas.getContext('webgl2', {
-      alpha: true,
-      antialias: false,
-      premultipliedAlpha: true,
-      depth: false,
-      stencil: false,
-    })
+    const gl = slideContext(canvas)
     if (!gl) return null
     let renderer
     try {
@@ -319,7 +313,7 @@ class Tissue {
     return renderer
   }
   constructor(gl) {
-    this.gl = gl
+    super(gl)
     const program = opticalProgram(gl, tissueVertex, tissueFragment)
     this.program = program
     this.vao = gl.createVertexArray()
@@ -350,27 +344,12 @@ class Tissue {
     gl.enableVertexAttribArray(attr)
     gl.vertexAttribPointer(attr, 2, gl.FLOAT, false, 0, 0)
     this.particles = new ParticleLayer(gl, buffer)
-    this.tex = gl.createTexture()
-    gl.bindTexture(gl.TEXTURE_2D, this.tex)
-    for (const param of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER])
-      gl.texParameteri(gl.TEXTURE_2D, param, gl.LINEAR)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
     gl.uniform1i(this.u.slide, 0)
     gl.enable(gl.BLEND)
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    this.plate = new BrightfieldPlate(gl, this.tex)
     this.grains = new Float32Array(CYTOPLASM_GRAINS * 4)
     this.starts = new Float32Array((MAX_NODES - 1) * 4)
     this.ends = new Float32Array((MAX_NODES - 1) * 4)
-  }
-  substrate(canvas) {
-    const gl = this.gl
-    gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, this.tex)
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, canvas)
   }
   viewport() {
     this.gl.viewport(0, 0, this.gl.drawingBufferWidth, this.gl.drawingBufferHeight)
