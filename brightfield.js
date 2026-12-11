@@ -142,8 +142,7 @@ void main(){
   pixel=vec4(mix(vec3(1.),color,1.-.80*loss),1.);
 }`
 
-// Expose the stationary material once, before uploading the finished field for
-// refraction through moving animals. No full-screen filter runs during swimming.
+// Expose the stationary material once. Moving tissue samples the finished field.
 class BrightfieldPlate {
   constructor(gl, focalTexture) {
     this.gl = gl
@@ -210,7 +209,7 @@ class BrightfieldPlate {
     })
     scratch.width = scratch.height = 0
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-    // Keep the exposed substrate on the GPU for the refraction sampler.
+    // Keep the exposed substrate on the GPU as the transmitted light under each cell.
     gl.activeTexture(gl.TEXTURE0)
     gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
     ctx.save()

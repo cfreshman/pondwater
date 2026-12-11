@@ -1,7 +1,7 @@
 'use strict'
 
-// Refract the procedural slide through the moving tissue hull. No specimen
-// textures are sampled: inclusions are evaluated in material coordinates.
+// Shade each moving body in the light transmitted through the slide.
+// Inclusions are evaluated in the specimen's own coordinates.
 const tissueTypes = {
   ciliate: 0,
   diatom: 1,
@@ -32,7 +32,6 @@ in vec2 local;
 in vec2 screenUV;
 out vec4 pixel;
 uniform sampler2D slide;
-uniform vec2 viewSize;
 uniform vec4 startNode[${MAX_NODES - 1}], endNode[${MAX_NODES - 1}];
 uniform float visibility;
 uniform int pieces;
@@ -138,9 +137,7 @@ void main(){
   float inside=1.-smoothstep(-aa,aa,d);
   float lenses=exp(-14.*abs(inclusion))*chamber;
   float core=(1.-smoothstep(-.09,.04,inclusion))*chamber;
-  float curvedWall=inside*exp(-abs(d+wall)/max(1.,anatomy.y*.13));
-  vec2 bend=slope*16.-outward*curvedWall*(.65+min(2.8,anatomy.y*.055));
-  vec3 medium=texture(slide,screenUV+clamp(bend,vec2(-5.),vec2(5.))/viewSize).rgb;
+  vec3 field=texture(slide,screenUV).rgb;
   // Unstained tissue transmits most of the field. Optical depth accumulates
   // locally in pigment, digestive contents, or the mineral valve.
   float depth=clamp(chamber,0.,1.3);
@@ -237,11 +234,11 @@ void main(){
     tau+=vec3(.11,.115,.148)*gut*(.22+sediment)+vec3(.065,.077,.054)*packing*grain;
     textureStrength=.58;
   }
-  vec3 col=medium*exp(-depth*tau);
+  vec3 col=field*exp(-depth*tau);
   if(foodVacuole>0.){
     // The original slide's ochre/olive food pigment varies by lineage.
     vec3 food=mix(vec3(.45,.30,.137),vec3(.31,.40,.13),smoothstep(.21,.78,anatomy.z));
-    col=mix(col,food,clamp(.63*chamber*foodVacuole,0.,.70));
+    col=mix(col,field*food,clamp(.63*chamber*foodVacuole,0.,.70));
   }
   col-=textureStrength*(1.-.25*focus)*vec3(lenses*(.20-.13*facet)+.095*core*darkCore);
   if(anatomy.w==BEAR){
@@ -261,11 +258,11 @@ void main(){
     col-=vec3(.11,.1,.078)*exp(-8.*abs(length(bulb)-.83))*chamber;
     float stylet=abs(across)-(.58+axial*anatomy.y*.61);
     col-=vec3(.113,.107,.091)*exp(-abs(stylet)*2.4)*front*chamber;
-    col+=vec3(.03)*collar*oblique*inside;
+    col+=field*.03*collar*oblique*inside;
   }
   if(anatomy.w==AMOEBA){
     float clearCap=(.12+.18*advancing)*membraneRadius;
-    col=mix(medium*.985,col,.23+.77*smoothstep(0.,max(.6,clearCap),-d));
+    col=mix(field*.985,col,.23+.77*smoothstep(0.,max(.6,clearCap),-d));
     // Individually advected inclusions make internal streams visible
     // independently of the membrane's changing outline.
     for(int i=0;i<${CYTOPLASM_GRAINS};i++){
@@ -277,26 +274,25 @@ void main(){
       float rim=exp(-abs(distance-r)*2.8/max(.45,aa))*.31;
       float thickness=sqrt(max(0.,1.-dot(q,q)/max(.01,r*r)));
       vec3 inclusionDepth=mix(vec3(.56,.86,1.46),vec3(.76,.66,1.12),.5+.5*g.w);
-      vec3 pigment=g.w<-.28?medium*1.012:medium*exp(-thickness*inclusionDepth*(.65+.64*fine));
+      vec3 pigment=g.w<-.28?field*1.012:field*exp(-thickness*inclusionDepth*(.65+.64*fine));
       col=mix(col,pigment,a*(g.w<-.28?.68:.85));
       col-=vec3(.24,.23,.205)*rim;
       float glint=length(q+vec2(.30,.35)*r)/max(.3,r);
-      col+=vec3(.10)*exp(-glint*glint*12.)*a;
+      col+=field*.10*exp(-glint*glint*12.)*a;
     }
   }
   float meal=feedingSite.z*exp(-dot(local-feedingSite.xy,local-feedingSite.xy)/max(1.5,anatomy.y*.6));
-  col=mix(col,vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
-  col+=textureStrength*(vec3(.12)*core*(1.-darkCore)+vec3((grain-.51)*.19*chamber));
-  col+=vec3(clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24))*.75;
+  col=mix(col,field*vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
+  col+=field*textureStrength*(.12*core*(1.-darkCore)+(grain-.51)*.19*chamber);
+  col+=field*clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24)*.75;
   col*=1.-shell*(.62-.17*oblique);
   float inner=(d+2.15*spread)/(spread+.18);
   float outer=(d-1.65*spread)/(spread+.12);
   float glint=exp(-.5*inner*inner)*(.19+.12*oblique)+exp(-.5*outer*outer)*(.16-.09*oblique);
-  col+=(1.-col)*glint;
+  col+=field*(1.-col)*glint;
   float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
   // Factor the observed colour into a translucent layer over the original field.
   // This lets a loose strand or another cell show through an unpigmented lobe.
-  vec3 field=texture(slide,screenUV).rgb;
   vec3 change=clamp(col,0.,1.)-field;
   vec3 need=max(-change/max(field,vec3(.001)),change/max(1.-field,vec3(.001)));
   float opacity=clamp(max(need.r,max(need.g,need.b))+.065,.10,1.);

@@ -4,6 +4,7 @@ const substrate = document.getElementById('substrate')
 const waterCanvas = document.getElementById('water')
 const tissueCanvas = document.getElementById('tissue')
 const stage = document.querySelector('main')
+const slideField = document.getElementById('slide-field')
 const ground = substrate.getContext('2d', { alpha: false })
 const water = waterCanvas.getContext('2d')
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -28,6 +29,53 @@ let lastTime = null,
   frame = 0,
   resizeKey = '',
   resizeTimer
+
+// The outgoing field finishes its wipe before navigation. The incoming field
+// stays behind black while the normal four-second simulation warmup runs.
+let slideChange =
+  slideField.animate && performance.getEntriesByType('navigation')[0]?.type === 'reload' ? 'covered' : 'idle'
+if (slideChange === 'covered') slideField.style.visibility = 'hidden'
+
+document.querySelector('.new-slide').addEventListener('click', (event) => {
+  if (
+    !slideField.animate ||
+    event.button !== 0 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.shiftKey ||
+    event.altKey
+  )
+    return
+  event.preventDefault()
+  if (slideChange !== 'idle') return
+  slideChange = 'leaving'
+  const wipe = slideField.animate(
+    [
+      { clipPath: 'inset(0)', transform: 'translateX(0)' },
+      { clipPath: 'inset(0 100% 0 0)', transform: 'translateX(-3%)' },
+    ],
+    { duration: 240, easing: 'cubic-bezier(.45,0,.78,.9)', fill: 'forwards' },
+  )
+  const reload = () => location.reload()
+  wipe.finished.then(reload, reload)
+})
+
+function revealSlide() {
+  if (slideChange !== 'covered') return
+  slideChange = 'arriving'
+  slideField.style.visibility = ''
+  const wipe = slideField.animate(
+    [
+      { clipPath: 'inset(0 0 0 100%)', transform: 'translateX(3%)' },
+      { clipPath: 'inset(0)', transform: 'translateX(0)' },
+    ],
+    { duration: 310, easing: 'cubic-bezier(.18,.66,.30,1)' },
+  )
+  const ready = () => {
+    slideChange = 'idle'
+  }
+  wipe.finished.then(ready, ready)
+}
 
 function isPhoneScreen(width, height, touches, coarse) {
   return (touches > 0 || coarse) && Math.min(width, height) <= 720
@@ -89,6 +137,7 @@ function settle() {
     return
   }
   drawField()
+  revealSlide()
   frame = requestAnimationFrame(animate)
 }
 function animate(now) {
