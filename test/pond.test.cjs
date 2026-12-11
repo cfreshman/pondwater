@@ -32,9 +32,11 @@ const {
   bedImages,
   plantDistance,
   plantHeight,
+  wormSpineTangents,
+  traceWormOutline,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -48,6 +50,51 @@ function specimen(pond, form, heading, lineage) {
   c.energy = 0.25 * c.reserve
   return c
 }
+
+test('a bending worm has tangent-continuous skin all the way around its tapered ends', () => {
+  const worm = specimen(new Pond(1000, 560, 18), 'worm', 0, 7)
+  for (const gait of [0.8, 2.6, 4.3]) {
+    worm.gait = gait
+    worm.steer = -0.42
+    worm.tissue[5] = 0.6
+    shapeCell(worm, 0)
+    const tangents = wormSpineTangents(worm.nodes, new Float32Array(3 * SPINE))
+    const segments = []
+    let x, y
+    const path = {
+      moveTo(px, py) {
+        x = px
+        y = py
+      },
+      bezierCurveTo(ax, ay, bx, by, px, py) {
+        segments.push({ start: [x, y], end: [px, py], enter: [ax - x, ay - y], leave: [px - bx, py - by] })
+        x = px
+        y = py
+      },
+      arc(cx, cy, r, a, b, anticlockwise) {
+        assert(anticlockwise)
+        x = cx + r * Math.cos(b)
+        y = cy + r * Math.sin(b)
+        segments.push({
+          start: [cx + r * Math.cos(a), cy + r * Math.sin(a)],
+          end: [x, y],
+          enter: [Math.sin(a), -Math.cos(a)],
+          leave: [Math.sin(b), -Math.cos(b)],
+        })
+      },
+      closePath() {},
+    }
+    traceWormOutline(path, worm, tangents)
+    assert.equal(segments.length, 2 * SPINE)
+    for (let i = 0; i < segments.length; i++) {
+      const a = segments[i],
+        b = segments[(i + 1) % segments.length]
+      assert(Math.hypot(a.end[0] - b.start[0], a.end[1] - b.start[1]) < 1e-6)
+      const dot = a.leave[0] * b.enter[0] + a.leave[1] * b.enter[1]
+      assert(dot / (Math.hypot(...a.leave) * Math.hypot(...b.enter)) > 0.999999)
+    }
+  }
+})
 
 test('drops sample distinct communities, with every common form sometimes absent and sometimes abundant', () => {
   for (const [width, height] of [[1000, 560], [468, 766]]) {

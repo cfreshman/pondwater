@@ -33,6 +33,7 @@ in vec2 screenUV;
 out vec4 pixel;
 uniform sampler2D slide;
 uniform vec4 startNode[${MAX_NODES - 1}], endNode[${MAX_NODES - 1}];
+uniform vec3 wormTangent[${SPINE}];
 uniform float visibility;
 uniform int pieces;
 uniform vec4 anatomy, life;
@@ -45,6 +46,25 @@ ${opticalNoise}
 float organ(vec2 p,vec2 center,vec2 radius){
   vec2 q=(p-center)/radius;
   return 1.-smoothstep(.56,1.10,dot(q,q));
+}
+// Minimize distance to the skin of a cubic spine with a varying radius.
+// The adjacent spans share both the centreline tangent and the taper.
+void wormSpan(vec3 a,vec3 b,vec3 m0,vec3 m1,vec2 p,inout float t,out vec2 v,out vec2 axis,out float r){
+  vec3 chord=b-a, quadratic=3.*chord-2.*m0-m1, cubic=m0+m1-2.*chord;
+  for(int j=0;j<2;j++){
+    vec3 center=a+t*(m0+t*(quadratic+t*cubic));
+    vec3 velocity=m0+t*(2.*quadratic+3.*t*cubic), acceleration=2.*quadratic+6.*t*cubic;
+    vec2 delta=center.xy-p;
+    float gap=max(.0001,length(delta)), projected=dot(delta,velocity.xy);
+    float speed2=max(.0001,dot(velocity.xy,velocity.xy));
+    float curvature=speed2+dot(delta,acceleration.xy)-projected*velocity.z/gap-gap*acceleration.z;
+    t=clamp(t-(projected-gap*velocity.z)/max(.25*speed2,curvature),0.,1.);
+  }
+  vec3 center=a+t*(m0+t*(quadratic+t*cubic));
+  vec2 tangent=m0.xy+t*(2.*quadratic.xy+3.*t*cubic.xy);
+  axis=tangent*inversesqrt(max(.0001,dot(tangent,tangent)));
+  v=p-center.xy;
+  r=max(0.,center.z);
 }
 void main(){
   float d=10000., depthSum=0., weights=0.;
@@ -72,7 +92,18 @@ void main(){
     vec2 seg=b.xy-a.xy, q=local-a.xy;
     float seg2=max(.0001,dot(seg,seg)), t=clamp(dot(q,seg)/seg2,0.,1.);
     vec2 v=q-seg*t, axis=seg*inversesqrt(seg2);
-    float r=mix(a.z,b.z,t), rr=dot(v,v), dist=sqrt(rr)-r;
+    float r=mix(a.z,b.z,t), rr=dot(v,v);
+    if(anatomy.w==WORM && i<${SPINE - 1}){
+      vec3 m0=wormTangent[i], m1=wormTangent[i+1];
+      // A Hermite segment departs from its chord by at most a quarter
+      // of the greater end-tangent deviation. Only refine nearby spans.
+      float reach=max(a.z,b.z)+5.+.25*max(length(m0.xy-seg),length(m1.xy-seg));
+      if(rr<reach*reach){
+        wormSpan(a.xyz,b.xyz,m0,m1,local,t,v,axis,r);
+        rr=dot(v,v);
+      }
+    }
+    float dist=sqrt(rr)-r;
     float z2=max(0.,r*r-rr)*invHalfWidth2;
     depthSum+=z2*z2*z2;
     if(i<10&&anatomy.w!=AMOEBA&&anatomy.w!=BEAR){
@@ -84,7 +115,7 @@ void main(){
       material+=weight*vec2(mix(a.w,b.w,t)*anatomy.x+dot(v,axis),axis.x*v.y-axis.y*v.x);
       weights+=weight;
     }
-    float join=max(blend-abs(d-dist),0.)/blend;
+    float join=anatomy.w==WORM ? 0. : max(blend-abs(d-dist),0.)/blend;
     d=min(d,dist)-join*join*blend*.25;
   }
   float focus=smoothstep(.62,1.,life.w);
@@ -92,10 +123,10 @@ void main(){
   float chamber=pow(depthSum,1./6.);
   // A narrow dark boundary and displaced return of light resolve transparent
   // walls. Integrate their widths over a display pixel at low magnification.
-  float wall=(anatomy.w==AMOEBA?.30:anatomy.w==DIATOM?.40:.35)+min(.29,.006*anatomy.y);
-  float spread=sqrt(wall*wall+.30*aa*aa);
+  float wall=(anatomy.w==AMOEBA?.19:anatomy.w==DIATOM?.27:.22)+min(.12,.003*anatomy.y);
+  float spread=sqrt(wall*wall+.20*aa*aa);
   float edgeDist=(d+.16*spread)/spread;
-  float shell=exp(-.5*edgeDist*edgeDist);
+  float shell=(wall/spread)*exp(-.5*edgeDist*edgeDist);
   // Broad, lobed cells carry a continuous planar cytoplasm through all
   // pseudopods. Its coordinates stay defined even away from the axial spine.
   vec2 uv=(anatomy.w==AMOEBA||anatomy.w==BEAR) ? vec2(anatomy.x*.5-local.x,local.y) : material/max(weights,.00001);
@@ -285,10 +316,10 @@ void main(){
   col=mix(col,field*vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
   col+=field*textureStrength*(.12*core*(1.-darkCore)+(grain-.51)*.19*chamber);
   col+=field*clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24)*.75;
-  col*=1.-shell*(.62-.17*oblique);
+  col*=1.-shell*(.34-.14*oblique);
   float inner=(d+2.15*spread)/(spread+.18);
   float outer=(d-1.65*spread)/(spread+.12);
-  float glint=exp(-.5*inner*inner)*(.19+.12*oblique)+exp(-.5*outer*outer)*(.16-.09*oblique);
+  float glint=exp(-.5*inner*inner)*(.09+.055*oblique)+exp(-.5*outer*outer)*(.07-.04*oblique);
   col+=field*(1.-col)*glint;
   float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
   // Factor the observed colour into a translucent layer over the original field.
@@ -329,6 +360,7 @@ class Tissue extends SlideOptics {
       'life',
       'startNode[0]',
       'endNode[0]',
+      'wormTangent[0]',
       'slide',
       'feedingSite',
       'cytoplasm[0]',
@@ -350,6 +382,7 @@ class Tissue extends SlideOptics {
     this.grains = new Float32Array(CYTOPLASM_GRAINS * 4)
     this.starts = new Float32Array((MAX_NODES - 1) * 4)
     this.ends = new Float32Array((MAX_NODES - 1) * 4)
+    this.wormTangents = new Float32Array(SPINE * 3)
   }
   viewport() {
     this.gl.viewport(0, 0, this.gl.drawingBufferWidth, this.gl.drawingBufferHeight)
@@ -365,13 +398,15 @@ class Tissue extends SlideOptics {
     gl.uniform2f(u.viewSize, view.width, view.height)
     for (const group of [pond.remnants, pond.cells])
       for (const c of group) {
+        const curvePad = wormCurvePad(c)
+        if (c.plan.worm) gl.uniform3fv(u['wormTangent[0]'], wormSpineTangents(c.nodes, this.wormTangents))
         let x0 = Infinity,
           x1 = -Infinity,
           y0 = Infinity,
           y1 = -Infinity
         for (let i = 0; i < c.nodeCount; i++) {
           const b = c.nodes[i],
-            r = b.r + 4
+            r = b.r + 4 + curvePad
           x0 = Math.min(x0, b.x - r)
           x1 = Math.max(x1, b.x + r)
           y0 = Math.min(y0, b.y - r)
@@ -435,7 +470,7 @@ class Tissue extends SlideOptics {
         aroundEdges(
           c.x,
           c.y,
-          c.bound + 5,
+          c.bound + 5 + curvePad,
           pond.width,
           pond.height,
           (x, y) => {

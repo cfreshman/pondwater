@@ -1147,7 +1147,71 @@ function drawAnatomy2D(ctx, c) {
   }
 }
 
-let tissueRimCanvas
+// The solver supplies equally spaced joints. Use the same continuous tangents
+// for both renderers, and limit the radial slope at a taper or a bite.
+function wormSpineTangents(nodes, out) {
+  for (let i = 0; i < SPINE; i++) {
+    const p = nodes[Math.max(0, i - 1)],
+      n = nodes[Math.min(SPINE - 1, i + 1)]
+    const end = i === 0 || i === SPINE - 1,
+      scale = end ? 1 : 0.5
+    const before = nodes[i].r - p.r,
+      after = n.r - nodes[i].r
+    out[i * 3] = (n.x - p.x) * scale
+    out[i * 3 + 1] = (n.y - p.y) * scale
+    out[i * 3 + 2] = end ? n.r - p.r : before * after > 0 ? (2 * before * after) / (before + after) : 0
+  }
+  return out
+}
+
+function wormCurvePad(c) {
+  return c.plan.worm ? (0.5 * c.length) / (SPINE - 1) : 0
+}
+
+function traceWormOutline(path, c, tangents) {
+  let lastX, lastY, lastTX, lastTY, lastAngle, firstAngle
+  for (const side of [1, -1]) {
+    for (let j = 0; j < SPINE; j++) {
+      const i = side === 1 ? j : SPINE - j - 1,
+        p = c.nodes[i]
+      const dx = tangents[3 * i],
+        dy = tangents[3 * i + 1],
+        speed = Math.max(1e-6, Math.hypot(dx, dy))
+      // The skin touches a tapering cross section toward its thinner end.
+      const taper = clamp(tangents[3 * i + 2] / speed, -1, 1)
+      const lateral = side * Math.sqrt(1 - taper * taper)
+      const nx = (-taper * dx - lateral * dy) / speed,
+        ny = (-taper * dy + lateral * dx) / speed
+      const x = p.x + nx * p.r,
+        y = p.y + ny * p.r
+      const angle = Math.atan2(ny, nx)
+      if (j) {
+        const handle = Math.hypot(x - lastX, y - lastY) / 3
+        path.bezierCurveTo(
+          lastX + handle * lastTX,
+          lastY + handle * lastTY,
+          x - handle * ny,
+          y + handle * nx,
+          x,
+          y,
+        )
+      } else if (side === 1) {
+        path.moveTo(x, y)
+        firstAngle = angle
+      } else path.arc(p.x, p.y, p.r, lastAngle, angle, true)
+      lastX = x
+      lastY = y
+      lastTX = ny
+      lastTY = -nx
+      lastAngle = angle
+    }
+  }
+  const head = c.nodes[0]
+  path.arc(head.x, head.y, head.r, lastAngle, firstAngle, true)
+  path.closePath()
+}
+
+let tissueRimCanvas, canvasWormTangents
 function drawRim2D(ctx, c, hull) {
   const transform = ctx.getTransform(),
     scale = Math.hypot(transform.a, transform.b)
@@ -1155,9 +1219,10 @@ function drawRim2D(ctx, c, hull) {
     top = Infinity,
     right = -Infinity,
     bottom = -Infinity
+  const padding = 3 + wormCurvePad(c)
   for (let i = 0; i < c.nodeCount; i++) {
     const n = c.nodes[i],
-      r = n.r + 3
+      r = n.r + padding
     left = Math.min(left, n.x - r)
     right = Math.max(right, n.x + r)
     top = Math.min(top, n.y - r)
@@ -1173,9 +1238,9 @@ function drawRim2D(ctx, c, hull) {
   mask.clearRect(0, 0, w, h)
   mask.setTransform(scale, 0, 0, scale, -left * scale, -top * scale)
   mask.globalCompositeOperation = 'source-over'
-  mask.strokeStyle = 'rgba(44,49,45,.81)'
-  mask.lineWidth = 0.9 + Math.min(0.66, c.width * 0.014) + 0.5 / scale
-  mask.shadowColor = 'rgba(249,250,235,.8)'
+  mask.strokeStyle = 'rgba(63,70,62,.40)'
+  mask.lineWidth = 0.54 + Math.min(0.34, c.width * 0.007) + 0.36 / scale
+  mask.shadowColor = 'rgba(249,250,235,.42)'
   mask.shadowBlur = 0.42 * scale
   mask.shadowOffsetX = -0.6 * scale
   mask.shadowOffsetY = -0.4 * scale
@@ -1188,14 +1253,17 @@ function drawRim2D(ctx, c, hull) {
   ctx.drawImage(tissueRimCanvas, 0, 0, w, h, left, top, w / scale, h / scale)
 }
 
-// The same deforming capsule hull is used when WebGL is unavailable.
+// Draw the optical silhouette from the current pose when WebGL is unavailable.
 function drawTissue2D(ctx, c, x, y) {
   ctx.save()
   ctx.translate(x, y)
   ctx.rotate(c.angle)
   const hull = new Path2D()
   let perimeter
-  if (c.membrane) {
+  if (c.plan.worm) {
+    canvasWormTangents ||= new Float32Array(SPINE * 3)
+    traceWormOutline(hull, c, wormSpineTangents(c.nodes, canvasWormTangents))
+  } else if (c.membrane) {
     perimeter = c.membrane.sectors.map((s, i) => {
       const n = c.nodes[i + 1]
       return { x: n.x + s.dx * n.r, y: n.y + s.dy * n.r }
@@ -1399,14 +1467,26 @@ function drawSlide(ctx, pond, gpu, view) {
     for (const c of pond.remnants) {
       ctx.save()
       ctx.globalAlpha = c.fade
-      aroundEdges(c.x, c.y, c.bound + 3, w, h, (x, y) => drawTissue2D(ctx, c, x, y), c.entry?.axis, view)
+      aroundEdges(
+        c.x,
+        c.y,
+        c.bound + 3 + wormCurvePad(c),
+        w,
+        h,
+        (x, y) => drawTissue2D(ctx, c, x, y),
+        c.entry?.axis,
+        view,
+      )
       ctx.restore()
     }
   for (const c of pond.cells)
     aroundEdges(
       c.x,
       c.y,
-      Math.max(c.bound + c.length * 1.55 * c.plan.flag, c.stalk ? c.stalk.length + c.length : 0),
+      Math.max(
+        c.bound + wormCurvePad(c) + c.length * 1.55 * c.plan.flag,
+        c.stalk ? c.stalk.length + c.length : 0,
+      ),
       w,
       h,
       (x, y) => {
