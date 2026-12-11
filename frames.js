@@ -1,5 +1,22 @@
 'use strict'
 
+function slideView(screenWidth, screenHeight, phone) {
+  const scale = Math.sqrt((screenWidth * screenHeight) / REFERENCE_AREA) * (phone ? 1.25 : 1)
+  const worldWidth = screenWidth / scale,
+    worldHeight = screenHeight / scale
+  const magnification = phone ? 1.5 : 1
+  const width = worldWidth / magnification,
+    height = worldHeight / magnification
+  return {
+    left: (worldWidth - width) / 2,
+    top: (worldHeight - height) / 2,
+    width,
+    height,
+    worldWidth,
+    worldHeight,
+  }
+}
+
 // The solver owns all model state. Keep just the last solved optical pose,
 // then interpolate between real solutions at the display's refresh rate.
 class SlideFrames {

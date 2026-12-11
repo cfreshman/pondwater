@@ -259,7 +259,23 @@ function makePlant(kind, x, y, extent, angle, loose, r) {
     growDiatoms(g, extent, rng, kind === 'floc')
   }
   bed.shape = g
+  // The glass stays focused at z = 0. Sample height independently of the
+  // growth stream so changing optics cannot change the community underneath.
+  const depth = randomStream(bed.seed ^ 0x25d2a3d1)
+  const u = 2 * depth() - 1
+  bed.z = 25 * u * Math.abs(u) ** 1.8
+  const azimuth = TAU * depth(),
+    spanX = g.right - g.left,
+    spanY = g.bottom - g.top
+  const span = Math.abs(Math.cos(azimuth)) * spanX + Math.abs(Math.sin(azimuth)) * spanY
+  const slope = (1.2 + 15 * depth() ** 2) / Math.max(95, span)
+  bed.dzdx = slope * Math.cos(azimuth)
+  bed.dzdy = slope * Math.sin(azimuth)
   return bed
+}
+
+function plantHeight(bed, x, y) {
+  return bed.z + x * bed.dzdx + y * bed.dzdy
 }
 
 function sampleBeds(width, height, r) {
@@ -337,7 +353,7 @@ function bedPoint(bed, r) {
 function bedToWorld(bed, x, y) {
   const co = Math.cos(bed.angle),
     si = Math.sin(bed.angle)
-  return { x: bed.x + x * co - y * si, y: bed.y + x * si + y * co }
+  return { x: bed.x + x * co - y * si, y: bed.y + x * si + y * co, z: plantHeight(bed, x, y) }
 }
 
 // Visit every periodic image whose rotated drawing bounds intersect the requested box.

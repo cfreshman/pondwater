@@ -35,7 +35,7 @@ in vec4 ellipse;
 in vec2 angleAndStroke;
 in float isBacterium;
 in vec4 fillColor, rimColor;
-uniform vec2 viewSize;
+uniform vec4 view;
 uniform float worldPixel;
 out vec2 local;
 flat out vec2 radius;
@@ -47,7 +47,7 @@ void main(){
   local=(corner*2.-1.)*(radius+stroke*.5+worldPixel*1.4);
   float c=cos(angleAndStroke.x),s=sin(angleAndStroke.x);
   vec2 world=ellipse.xy+mat2(c,s,-s,c)*local;
-  gl_Position=vec4(world/viewSize*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
+  gl_Position=vec4((world-view.xy)/view.zw*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
   fill=fillColor;rim=rimColor;bacterium=isBacterium;
 }`
 const grainFragment = `#version 300 es
@@ -103,7 +103,7 @@ class ParticleLayer {
       gl.vertexAttribPointer(loc, length, type, normalized, 36, byteOffset)
       gl.vertexAttribDivisor(loc, 1)
     }
-    this.size = gl.getUniformLocation(this.program, 'viewSize')
+    this.view = gl.getUniformLocation(this.program, 'view')
     this.pixel = gl.getUniformLocation(this.program, 'worldPixel')
     this.capacity = 0
     gl.bindVertexArray(null)
@@ -131,7 +131,7 @@ class ParticleLayer {
     b[j + 7] = Math.round(rimAlpha * 255)
   }
 
-  draw(pond) {
+  draw(pond, view) {
     const gl = this.gl,
       needed = (pond.microbes?.agents.length || 0) + pond.silt.length + pond.food.length * 2
     if (!needed) return
@@ -192,10 +192,10 @@ class ParticleLayer {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.bytes, 0, this.count * 36)
     gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
-    gl.uniform2f(this.size, pond.width, pond.height)
+    gl.uniform4f(this.view, view.left, view.top, view.width, view.height)
     gl.uniform1f(
       this.pixel,
-      Math.max(pond.width / gl.drawingBufferWidth, pond.height / gl.drawingBufferHeight),
+      Math.max(view.width / gl.drawingBufferWidth, view.height / gl.drawingBufferHeight),
     )
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.count)
   }

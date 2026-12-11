@@ -24,15 +24,17 @@ const {
   forms,
   SPINE,
   SlideFrames,
+  slideView,
   aroundEdges,
   sharesBoundary,
   sampleBeds,
   bedPoint,
   bedImages,
   plantDistance,
+  plantHeight,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -291,6 +293,34 @@ test('plant-rich drops have broad counts and sizes on both phone and desktop', (
   }
 })
 
+test('plant material clusters around the fixed focal plane and tapers off on both sides', () => {
+  let total = 0,
+    near = 0,
+    above = 0,
+    below = 0,
+    tilted = 0
+  for (let seed = 0; seed < 96; seed++) {
+    for (const b of sampleBeds(468, 766, randomStream(seed))) {
+      if (b.kind === 'diatoms' || b.kind === 'floc') continue
+      let min = Infinity,
+        max = -Infinity
+      for (const s of b.shape.spans) {
+        const z = plantHeight(b, s.x + s.dx / 2, s.y + s.dy / 2)
+        min = Math.min(min, z)
+        max = Math.max(max, z)
+        total++
+        near += Number(Math.abs(z) < 8)
+        above += Number(z > 15)
+        below += Number(z < -15)
+      }
+      if (min < 0 && max > 0 && max - min > 3) tilted++
+    }
+  }
+  assert(near / total > 0.6)
+  assert(above / total > 0.035 && below / total > 0.035)
+  assert(tilted > 10)
+})
+
 test('laterals begin at existing cross walls and can themselves branch', () => {
   const key = (x, y) => Math.round(x * 1e6) + ',' + Math.round(y * 1e6)
   let maxOrder = 0
@@ -348,6 +378,43 @@ test('the zoomed phone field retains microscopic detail at the same population d
   p.resize(p.height, p.width)
   p.step(1 / 30)
   assert(p.cells.every((c) => Number.isFinite(c.x + c.y)))
+})
+
+test('phone magnification crops a full pond and keeps periodic copies beyond the visible glass', () => {
+  for (const [sw, sh] of [
+    [390, 844],
+    [844, 390],
+  ]) {
+    const v = slideView(sw, sh, true)
+    assert(Math.abs(v.worldWidth * v.worldHeight - 560000 / 1.25 ** 2) < 1e-6)
+    assert(Math.abs(v.worldWidth / v.width - 1.5) < 1e-9)
+    assert(Math.abs(v.worldHeight / v.height - 1.5) < 1e-9)
+    assert(Math.abs(v.left / v.width - 0.25) < 1e-9 && Math.abs(v.top / v.height - 0.25) < 1e-9)
+    const at = (x) => {
+      const copies = []
+      aroundEdges(
+        x,
+        v.worldHeight / 2,
+        2,
+        v.worldWidth,
+        v.worldHeight,
+        (x, y) => copies.push(x),
+        undefined,
+        v,
+      )
+      return copies
+    }
+    assert.deepEqual(at(v.left + 1), [v.left + 1])
+    assert.deepEqual(at(v.left - 3), [])
+    assert.deepEqual(at(v.worldWidth - 1), [])
+    assert.deepEqual(at(1), [])
+    assert.deepEqual(at(v.left + v.width + 1), [v.left + v.width + 1])
+  }
+  const desktop = slideView(1200, 740, false)
+  assert.equal(desktop.left, 0)
+  assert.equal(desktop.top, 0)
+  assert.equal(desktop.width, desktop.worldWidth)
+  assert.equal(desktop.height, desktop.worldHeight)
 })
 
 test('a bacteria lookup includes wrapped neighbours once and discards old positions', () => {

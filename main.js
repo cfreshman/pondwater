@@ -13,11 +13,11 @@ const phone = isPhoneScreen(
   navigator.maxTouchPoints,
   matchMedia('(pointer: coarse)').matches,
 )
-const phoneZoom = 1.25
 const forceWaterBear = new URLSearchParams(location.search).get('tardigrade') === '1'
 const stepTime = 1 / 30,
   displayTime = 1000 / 60
 let pond,
+  view,
   tissue = Tissue.open(tissueCanvas),
   poses = new SlideFrames()
 let lastTime = null,
@@ -40,11 +40,11 @@ function drawingRatio(width, height, dpr) {
 }
 function paint(scene = pond) {
   if (!scene || settlingSteps > 0) return
-  drawSlide(water, scene, Boolean(tissue))
-  if (tissue) tissue.draw(scene)
+  drawSlide(water, scene, Boolean(tissue), view)
+  if (tissue) tissue.draw(scene, view)
 }
 function drawField() {
-  drawSubstrate(ground, pond, tissue)
+  drawSubstrate(ground, pond, tissue, view)
   paint()
 }
 function fit() {
@@ -53,9 +53,8 @@ function fit() {
   const key = [rect.width, rect.height, dpr].join(',')
   if (!rect.width || !rect.height || key === resizeKey) return
   resizeKey = key
-  const scale = Math.sqrt((rect.width * rect.height) / REFERENCE_AREA) * (phone ? phoneZoom : 1)
-  const w = rect.width / scale,
-    h = rect.height / scale
+  view = slideView(rect.width, rect.height, phone)
+  const { worldWidth: w, worldHeight: h } = view
   const first = !pond
   if (first)
     pond = new Pond(w, h, crypto.getRandomValues(new Uint32Array(1))[0], { tardigrade: forceWaterBear })
@@ -66,8 +65,9 @@ function fit() {
     canvas.width = Math.max(1, Math.round(rect.width * ratio))
     canvas.height = Math.max(1, Math.round(rect.height * ratio))
   }
-  ground.setTransform(substrate.width / w, 0, 0, substrate.height / h, 0, 0)
-  water.setTransform(waterCanvas.width / w, 0, 0, waterCanvas.height / h, 0, 0)
+  const sx = substrate.width / view.width,
+    sy = substrate.height / view.height
+  for (const ctx of [ground, water]) ctx.setTransform(sx, 0, 0, sy, -view.left * sx, -view.top * sy)
   if (first) resume()
   else if (!settlingSteps) drawField()
 }
@@ -93,6 +93,7 @@ function settle() {
 }
 function animate(now) {
   if (document.hidden) return
+  const elapsed = lastTime === null ? displayTime : now - lastTime
   if (lastTime !== null)
     remainder += Math.min(0.24, (now - lastTime) / 1000) * (reduceMotion.matches ? 0.33 : 1)
   lastTime = now
@@ -103,9 +104,12 @@ function animate(now) {
   }
   remainder = Math.max(0, remainder - steps * stepTime)
   if (nextPaint === null) nextPaint = now
-  if (now + 1 >= nextPaint) {
+  // A 60 Hz display can round alternate callbacks to 16 and 17 ms. Every
+  // one is a display frame there; only faster refresh rates need throttling.
+  if (elapsed >= displayTime - 2 || now + 1 >= nextPaint) {
     paint(poses.sample(pond, Math.min(1, remainder / stepTime)))
-    nextPaint += Math.max(1, Math.floor((now + 1 - nextPaint) / displayTime) + 1) * displayTime
+    if (elapsed >= displayTime - 2) nextPaint = now + displayTime
+    else nextPaint += Math.max(1, Math.floor((now + 1 - nextPaint) / displayTime) + 1) * displayTime
   }
   frame = requestAnimationFrame(animate)
 }

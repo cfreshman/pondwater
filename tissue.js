@@ -149,10 +149,12 @@ void main(){
     float transverse=q.y-vein;
     float leftPlate=organ(vec2(q.x,transverse-.045*sin(q.x*9.)),vec2(.43,.15),vec2(.36,.14));
     float rightPlate=organ(vec2(q.x,transverse+.04*sin(q.x*12.+2.)),vec2(.58,-.15),vec2(.34,.15));
-    tau+=vec3(.085,.14,.35)+vec3(.43,.99,2.13)*(leftPlate+rightPlate)*packing;
+    float gold=smoothstep(.30,.73,grain+.28*(slow-.5));
+    vec3 fucoxanthin=mix(vec3(.12,.48,1.95),vec3(.72,1.79,3.54),gold);
+    tau+=vec3(.030,.086,.24)+fucoxanthin*(leftPlate+rightPlate)*packing;
     float axialLine=across-vein*anatomy.y;
     float ribs=pow(.5+.5*cos(uv.x*4.3+.57*abs(axialLine)),3.);
-    tau+=vec3(.20,.24,.26)*ribs*smoothstep(.22,1.2,abs(axialLine));
+    tau+=vec3(.23,.28,.34)*ribs*smoothstep(.22,1.2,abs(axialLine));
     tau*=1.-.51*exp(-2.4*abs(axialLine));
     textureStrength=.20;
   }else if(anatomy.w==DESMID){
@@ -164,9 +166,11 @@ void main(){
     float waist=smoothstep(.014,.091,abs(q.x-.5));
     float plastid=waist*(1.-smoothstep(margin-.22,margin+.10,radial));
     float furrow=folds*smoothstep(.19,.65,radial);
-    tau+=plastid*(vec3(.85,.40,2.0)+vec3(.46,.52,.63)*furrow)*(.54+.62*packing);
+    float foldsInLight=smoothstep(.43,.71,grain+.16*folds);
+    vec3 chlorophyll=mix(vec3(.53,.14,2.43),vec3(1.53,.62,3.82),foldsInLight);
+    tau+=plastid*(chlorophyll+vec3(.41,.58,.41)*furrow)*(.58+.65*packing);
     float pyrenoid=organ(p,vec2(halfCenter+.031*side,.032*side),vec2(.037,.063));
-    tau+=vec3(.27,.33,.25)*pyrenoid;
+    tau+=vec3(.59,.69,.37)*pyrenoid;
     textureStrength=.38;
   }else if(anatomy.w==FLAGELLATE){
     vec2 bent=q+vec2(0.,.082*sin(10.*q.x+4.*markings));
@@ -174,9 +178,10 @@ void main(){
       +.70*organ(q,vec2(.72,.10),vec2(.13,.10));
     float photo=smoothstep(.33,.82,anatomy.z);
     float clearings=smoothstep(.54,.78,fine+.21*(slow-.5));
-    tau+=mix(vec3(.21,.36,.53),vec3(.76,.39,1.85),photo)*plates*packing*(1.-.51*clearings);
+    vec3 plastid=mix(vec3(.20,.61,1.46),vec3(1.14,.32,2.95),photo);
+    tau+=plastid*plates*packing*(1.-.63*clearings);
     float stigma=organ(q,vec2(.81+.045*markings,.14*side),vec2(.038,.064));
-    tau+=vec3(.30,1.77,2.02)*photo*stigma;
+    tau+=vec3(.19,2.36,3.16)*photo*stigma;
     textureStrength=.43;
   }else if(anatomy.w==CILIATE){
     float groove=(p.y-side*(.29-.73*(p.x-.17)))*anatomy.y;
@@ -188,8 +193,18 @@ void main(){
     // The pellicle carries rows of basal bodies toward the oral groove.
     float rows=pow(.5+.5*cos(uv.y*2.65+.55*sin(axial*8.+markings)),5.);
     float pellicle=rows*(.35+.65*pow(.5+.5*cos(uv.x*3.45),3.))*smoothstep(.12,.39,abs(p.y));
-    tau+=vec3(.070,.037,.016)*sediment+vec3(.24,.32,.28)*endoplasm*load;
-    tau+=vec3(.20,.28,.17)*nucleus*(.69+.52*grain)+vec3(.090,.083,.066)*pellicle;
+    // Food vacuoles lie within the granular interior, behind the clear cortex.
+    vec3 contents=fract(life.x*vec3(.618034,.414214,.732051));
+    float frontLoad=organ(q,vec2(.27+.14*contents.x,(.09+.12*contents.y)*side),
+      vec2(.040+.045*contents.z,.061+.060*contents.y));
+    float rearLoad=organ(q,vec2(.62+.12*contents.y,(contents.x-.5)*.43),
+      vec2(.046+.042*contents.y,.074+.052*contents.z));
+    vec3 ochre=vec3(.31,.91,1.88),olive=vec3(.88,.48,2.15);
+    vec3 ingesta=frontLoad*mix(ochre,olive,contents.y)*smoothstep(.08,.78,contents.z)
+      +rearLoad*mix(ochre,olive,contents.z)*smoothstep(.12,.84,contents.x);
+    tau+=vec3(.12,.065,.033)*sediment+vec3(.37,.49,.27)*endoplasm*load;
+    tau+=ingesta*(.29+.94*packing)*load;
+    tau+=vec3(.26,.49,.28)*nucleus*(.65+.68*grain)+vec3(.14,.17,.13)*pellicle;
     tau*=1.-.77*min(1.,oral+vacuoles);
     tau+=vec3(.20,.24,.24)*exp(-4.3*abs(groove-1.05))*smoothstep(.14,.25,axial)*(1.-smoothstep(.40,.51,axial));
   }else if(anatomy.w==BELL){
@@ -199,27 +214,36 @@ void main(){
     float basal=organ(q,vec2(.53,-side*.08),vec2(.28,.26));
     float band=(p.y-side*(.11-.22*sin(6.4*p.x)))*anatomy.y;
     float nucleus=exp(-band*band*.42)*smoothstep(.30,.41,axial)*(1.-smoothstep(.58,.73,axial));
-    tau+=vec3(.22,.48,.78)*basal*(.28+1.05*sediment)*load+vec3(.16,.18,.13)*nucleus;
-    tau+=vec3(.27,.30,.25)*(lip+cup*exp(-2.8*abs(funnel-1.15)));
+    float packets=smoothstep(.32,.76,slow*.45+grain*.65);
+    tau+=mix(vec3(.14,.48,1.06),vec3(.58,1.23,2.30),packets)*basal*(.39+1.24*sediment)*load;
+    tau+=vec3(.21,.33,.20)*nucleus+vec3(.35,.43,.32)*(lip+cup*exp(-2.8*abs(funnel-1.15)));
     tau*=1.-.70*cup*exp(-funnel*funnel*.81);
   }else if(anatomy.w==WORM){
     float tract=(across-.065*anatomy.y*sin(axial*8.+life.x))/(.42+.068*anatomy.y);
-    float midgut=exp(-tract*tract)*smoothstep(.07,.28,axial)*(1.-smoothstep(.74,.96,axial));
-    float lumen=1.-.34*exp(-tract*tract*8.);
-    tau+=vec3(.46,.86,1.40)*midgut*lumen*(.26+1.29*sediment)*load;
+    float midgut=exp(-tract*tract*.68)*smoothstep(.07,.28,axial)*(1.-smoothstep(.74,.96,axial));
+    float lumen=1.-.43*exp(-tract*tract*8.);
+    float bolus=smoothstep(.28,.76,grain+.24*(slow-.5));
+    vec3 digesta=mix(vec3(.24,.68,1.89),vec3(.78,1.59,2.80),bolus);
+    tau+=digesta*midgut*lumen*(.46+1.32*sediment)*load;
     float muscles=exp(-abs(abs(p.y)-.28)*anatomy.y*1.9);
     tau+=vec3(.062,.070,.055)*muscles*smoothstep(.08,.23,axial)*(1.-smoothstep(.76,.97,axial));
     float pharynx=organ(q,vec2(.165,0.),vec2(.095,.102));
-    tau+=vec3(.14,.18,.19)*pharynx;
+    tau+=vec3(.12,.29,.43)*pharynx;
     tau+=vec3(.035)*(.5+.5*cos(uv.x*3.8))*smoothstep(.24,.42,abs(p.y));
     textureStrength=.25;
   }else if(anatomy.w==BEAR){
     float grains=smoothstep(.35,.76,slow*.55+grain*.63);
     float gutWall=.68+.32*cos(axial*29.6+slow*1.9+1.6*markings);
-    tau+=vec3(.62,1.23,2.12)*gut*(.23+grains*.91)*(.69+.37*gutWall)*load;
+    float foregut=smoothstep(.13,.31,axial)*(1.-smoothstep(.37,.56,axial));
+    vec3 meal=mix(vec3(.27,.66,1.66),vec3(.71,1.67,3.32),grains);
+    meal=mix(meal,vec3(1.12,.67,2.51),.77*foregut*smoothstep(.40,.75,slow+.18*markings));
+    tau+=meal*gut*(.47+1.13*grains)*(.69+.45*gutWall)*load;
+    tau+=vec3(.046,.11,.18)*sediment*(.35+.65*gutWall);
     textureStrength=.61;
   }else if(anatomy.w==AMOEBA){
-    tau+=vec3(.11,.115,.148)*gut*(.22+sediment)+vec3(.065,.077,.054)*packing*grain;
+    float dense=smoothstep(.44,.76,slow*.62+fine*.38);
+    tau+=mix(vec3(.083,.16,.23),vec3(.49,.39,.75),dense)*gut*(.48+sediment);
+    tau+=vec3(.070,.094,.056)*packing*grain;
     textureStrength=.58;
   }
   vec3 col=medium*exp(-depth*tau);
@@ -256,7 +280,7 @@ void main(){
       float a=1.-smoothstep(r-aa*.43,r+aa*.43,distance);
       float rim=exp(-abs(distance-r)*2.8/max(.45,aa))*.31;
       float thickness=sqrt(max(0.,1.-dot(q,q)/max(.01,r*r)));
-      vec3 inclusionDepth=mix(vec3(.56,.86,1.46),vec3(.76,.66,1.12),.5+.5*g.w);
+      vec3 inclusionDepth=mix(vec3(.36,1.14,2.42),vec3(1.18,.57,2.28),smoothstep(-.12,.52,g.w));
       vec3 pigment=g.w<-.28?medium*1.012:medium*exp(-thickness*inclusionDepth*(.65+.64*fine));
       col=mix(col,pigment,a*(g.w<-.28?.68:.85));
       col-=vec3(.24,.23,.205)*rim;
@@ -357,15 +381,15 @@ class Tissue {
   viewport() {
     this.gl.viewport(0, 0, this.gl.drawingBufferWidth, this.gl.drawingBufferHeight)
   }
-  draw(pond) {
+  draw(pond, view) {
     const gl = this.gl,
       u = this.u
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    this.particles.draw(pond)
+    this.particles.draw(pond, view)
     gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
-    gl.uniform2f(u.viewSize, pond.width, pond.height)
+    gl.uniform2f(u.viewSize, view.width, view.height)
     for (const group of [pond.remnants, pond.cells])
       for (const c of group) {
         let x0 = Infinity,
@@ -442,10 +466,11 @@ class Tissue {
           pond.width,
           pond.height,
           (x, y) => {
-            gl.uniform4f(u.pose, x, y, c.cos, c.sin)
+            gl.uniform4f(u.pose, x - view.left, y - view.top, c.cos, c.sin)
             gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
           },
           c.entry?.axis,
+          view,
         )
       }
   }

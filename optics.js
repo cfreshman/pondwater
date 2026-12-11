@@ -5,13 +5,24 @@ function ellipse(ctx, x, y, rx, ry, angle = 0) {
   ctx.ellipse(x, y, rx, ry, angle, 0, TAU)
 }
 
-function aroundEdges(x, y, r, w, h, draw, enteringAxis) {
-  draw(x, y)
+function aroundEdges(x, y, r, w, h, draw, enteringAxis, view) {
+  function visit(px, py) {
+    if (
+      view &&
+      (px + r < view.left ||
+        py + r < view.top ||
+        px - r > view.left + view.width ||
+        py - r > view.top + view.height)
+    )
+      return
+    draw(px, py)
+  }
+  visit(x, y)
   const ox = enteringAxis === 'x' ? 0 : x < r ? w : x > w - r ? -w : 0,
     oy = enteringAxis === 'y' ? 0 : y < r ? h : y > h - r ? -h : 0
-  if (ox) draw(x + ox, y)
-  if (oy) draw(x, y + oy)
-  if (ox && oy) draw(x + ox, y + oy)
+  if (ox) visit(x + ox, y)
+  if (oy) visit(x, y + oy)
+  if (ox && oy) visit(x + ox, y + oy)
 }
 
 function illumination(ctx, pond, rng) {
@@ -59,6 +70,98 @@ function dust(ctx, x, y, r, alpha) {
   g.addColorStop(1, 'rgba(223,225,206,0)')
   ctx.fillStyle = g
   ctx.fillRect(x - r * 1.5, y - r * 1.5, r * 3, r * 3)
+}
+
+// Settled fragments stay registered to the slide. Open water has isolated
+// grains; torn material leaves much smaller crumbs gathered around the break.
+function settledDebris(focal, distant, pond) {
+  const rng = randomStream(pond.seed ^ 0x52f341c9)
+  const w = pond.width,
+    h = pond.height,
+    area = (w * h) / REFERENCE_AREA
+  const beds = pond.beds.filter((b) => !b.loose && b.shape.spans?.length)
+  const layers = [focal, distant].map((ctx) => ({
+    ctx,
+    dark: new Path2D(),
+    rust: new Path2D(),
+    olive: new Path2D(),
+    shell: new Path2D(),
+    rim: new Path2D(),
+    fiber: new Path2D(),
+  }))
+  const abundance = (0.65 + 1.0 * rng()) * area
+  const pockets = Math.round(24 * abundance),
+    scattered = Math.round(330 * abundance)
+  for (let i = 0; i < pockets + scattered; i++) {
+    const clustered = i < pockets
+    let x = rng() * w,
+      y = rng() * h
+    if (clustered && beds.length && rng() < 0.56) {
+      const point = bedPoint(beds[Math.floor(rng() * beds.length)], rng)
+      x = point.x + (rng() - 0.5) * 32
+      y = point.y + (rng() - 0.5) * 32
+    }
+    const dir = rng() * TAU,
+      co = Math.cos(dir),
+      si = Math.sin(dir)
+    const radius = clustered ? 3 + 23 * rng() ** 1.6 : 1.1
+    const count = clustered ? 7 + Math.floor(rng() ** 1.1 * 27) : 1 + (rng() < 0.27 ? 2 : 0)
+    const layer = layers[rng() < 0.78 ? 0 : 1]
+    for (let j = 0; j < count; j++) {
+      const u = (rng() - rng()) * radius,
+        v = (rng() - rng()) * radius * 0.52
+      const px = wrap(x + u * co - v * si, w),
+        py = wrap(y + u * si + v * co, h)
+      const r = (0.16 + 0.94 * rng() ** 2) * (clustered ? 1.18 : 1),
+        a = dir + (rng() - 0.5) * 3.8,
+        c = Math.cos(a),
+        s = Math.sin(a)
+      const type = rng()
+      if (type < 0.81) {
+        const ink = type < 0.44 ? layer.dark : type < 0.68 ? layer.rust : layer.olive
+        const long = r * (0.7 + 1.4 * rng()),
+          short = r * (0.4 + 0.51 * rng())
+        ink.moveTo(px - long * c, py - long * s)
+        ink.lineTo(px - 0.23 * long * c - short * s, py - 0.23 * long * s + short * c)
+        ink.lineTo(px + long * c, py + long * s)
+        ink.lineTo(px + 0.28 * long * c + 0.64 * short * s, py + 0.28 * long * s - 0.64 * short * c)
+        ink.closePath()
+      } else if (type < 0.97) {
+        const long = r * (1.15 + 1.8 * rng()),
+          short = r * (0.54 + 0.56 * rng())
+        ellipse(layer.shell, px, py, long, short, a)
+        // The lit lower lip and broken dark rim leave the interior clear.
+        layer.rim.moveTo(px - long * c, py - long * s)
+        layer.rim.quadraticCurveTo(px + 1.52 * short * s, py - 1.52 * short * c, px + long * c, py + long * s)
+      } else {
+        const len = 1.3 + 3.6 * rng() ** 1.3,
+          bend = (rng() - 0.5) * 1.8
+        layer.fiber.moveTo(px - len * c, py - len * s)
+        layer.fiber.quadraticCurveTo(px + bend * s, py - bend * c, px + len * c, py + len * s)
+      }
+    }
+  }
+  for (const { ctx, dark, rust, olive, shell, rim, fiber } of layers) {
+    ctx.save()
+    ctx.fillStyle = 'rgba(48,47,37,.67)'
+    ctx.fill(dark)
+    ctx.fillStyle = 'rgba(126,71,31,.63)'
+    ctx.fill(rust)
+    ctx.fillStyle = 'rgba(110,119,45,.49)'
+    ctx.fill(olive)
+    ctx.fillStyle = 'rgba(222,221,181,.20)'
+    ctx.fill(shell)
+    ctx.strokeStyle = 'rgba(141,138,103,.43)'
+    ctx.lineWidth = 0.28
+    ctx.stroke(shell)
+    ctx.strokeStyle = 'rgba(74,72,51,.65)'
+    ctx.lineWidth = 0.39
+    ctx.stroke(rim)
+    ctx.strokeStyle = 'rgba(95,88,60,.48)'
+    ctx.lineWidth = 0.32
+    ctx.stroke(fiber)
+    ctx.restore()
+  }
 }
 
 function diatom(ctx, x, y, half, angle, rng, alpha = 1, width) {
@@ -530,22 +633,199 @@ function drawBed(ctx, b, x, y) {
   ctx.restore()
 }
 
-function outsideFocus(bed) {
-  return bed.phase > TAU * 0.72
+// Filter the high-resolution specimen before compositing it onto the slide.
+// Convolve premultiplied color when native canvas filters are unavailable.
+function softenArtwork(source, sigma) {
+  const canvas = document.createElement('canvas')
+  const ctx = canvas.getContext('2d')
+  if ('filter' in ctx) {
+    canvas.width = source.width
+    canvas.height = source.height
+    ctx.filter = 'blur(' + sigma + 'px)'
+    ctx.drawImage(source, 0, 0)
+    ctx.filter = 'none'
+    return canvas
+  }
+  // The two separable binomial passes add premultiplied samples. Start from
+  // full-size artwork and keep several source samples across the blur width.
+  const scale = Math.min(1, 1.85 / sigma)
+  const w = (canvas.width = Math.max(1, Math.ceil(source.width * scale)))
+  const h = (canvas.height = Math.max(1, Math.ceil(source.height * scale)))
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(source, 0, 0, w, h)
+  const scratch = document.createElement('canvas')
+  scratch.width = w
+  scratch.height = h
+  const temporary = scratch.getContext('2d')
+  const weights = [1, 8, 28, 56, 69, 56, 28, 8, 1]
+  const step = (sigma * scale) / Math.SQRT2
+  for (let axis = 0; axis < 2; axis++) {
+    const dest = axis ? ctx : temporary,
+      input = axis ? scratch : canvas
+    dest.clearRect(0, 0, w, h)
+    dest.globalCompositeOperation = 'lighter'
+    for (let i = 0; i < weights.length; i++) {
+      const delta = (i - 4) * step
+      dest.globalAlpha = weights[i] / 255
+      dest.drawImage(input, axis ? 0 : delta, axis ? delta : 0)
+    }
+    dest.globalAlpha = 1
+    dest.globalCompositeOperation = 'source-over'
+  }
+  scratch.width = scratch.height = 0
+  return canvas
 }
 
-function drawSubstrate(ctx, pond, optics) {
+function focusLoss(z) {
+  return 1 - Math.exp((-z * z) / 200)
+}
+
+// The microscope is orthographic. Height varies continuously across a tilted
+// specimen. Interpolate nearby blur radii and transmitted contrast along that slope.
+function plantRaster(
+  b,
+  ratio,
+  left,
+  top,
+  right,
+  bottom,
+  source = document.createElement('canvas'),
+  white = false,
+) {
+  source.width = Math.max(1, Math.ceil((right - left) * ratio))
+  source.height = Math.max(1, Math.ceil((bottom - top) * ratio))
+  const width = source.width / ratio,
+    height = source.height / ratio
+  const local = source.getContext('2d', { alpha: !white })
+  if (white) {
+    local.fillStyle = '#fff'
+    local.fillRect(0, 0, source.width, source.height)
+  }
+  local.setTransform(ratio, 0, 0, ratio, -left * ratio, -top * ratio)
+  local.globalCompositeOperation = 'multiply'
+  drawBed(local, { ...b, angle: 0 }, 0, 0)
+  return { canvas: source, ratio, left, top, width, height, opacity: 1 }
+}
+
+function plantArtwork(b, ratio, left, top, right, bottom) {
+  const result = plantRaster(b, ratio, left, top, right, bottom)
+  const { canvas: source, width, height } = result
+  const middle = plantHeight(b, left + width / 2, top + height / 2)
+  const spread = (Math.abs(b.dzdx) * width + Math.abs(b.dzdy) * height) / 2
+  const low = focusLoss(Math.max(0, Math.abs(middle) - spread)),
+    high = focusLoss(Math.abs(middle) + spread)
+  const range = high - low
+  if (range < 0.013) {
+    const amount = focusLoss(middle)
+    result.opacity = 1 - 0.8 * amount
+    if (amount * ratio > 0.25) {
+      result.canvas = softenArtwork(source, amount * ratio)
+      source.width = source.height = 0
+    }
+    return result
+  }
+  const output = document.createElement('canvas')
+  output.width = source.width
+  output.height = source.height
+  const out = output.getContext('2d')
+  out.globalCompositeOperation = 'lighter'
+  out.imageSmoothingQuality = 'high'
+  const intervals = range * ratio < 0.24 ? 0 : range * ratio < 1.2 ? 1 : 2
+  const gradientScale = spread / (b.dzdx * b.dzdx + b.dzdy * b.dzdy)
+  for (let i = 0; i <= intervals; i++) {
+    const amount = intervals ? low + (range * i) / intervals : (low + high) / 2
+    let part
+    if (amount * ratio > 0.25) part = softenArtwork(source, amount * ratio)
+    else {
+      part = document.createElement('canvas')
+      part.width = source.width
+      part.height = source.height
+      part.getContext('2d').drawImage(source, 0, 0)
+    }
+    const plane = part.getContext('2d')
+    const dx = (gradientScale * b.dzdx * part.width) / width,
+      dy = (gradientScale * b.dzdy * part.height) / height
+    const cx = part.width / 2,
+      cy = part.height / 2
+    const mask = plane.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy)
+    for (let j = 0; j <= 24; j++) {
+      const t = j / 24,
+        loss = focusLoss(middle + (2 * t - 1) * spread)
+      const blend = intervals ? Math.max(0, 1 - Math.abs(((loss - low) * intervals) / range - i)) : 1
+      mask.addColorStop(t, 'rgba(0,0,0,' + blend * (1 - 0.8 * loss) + ')')
+    }
+    plane.globalCompositeOperation = 'destination-in'
+    plane.fillStyle = mask
+    plane.fillRect(0, 0, part.width, part.height)
+    out.drawImage(part, 0, 0, output.width, output.height)
+    part.width = part.height = 0
+  }
+  source.width = source.height = 0
+  result.canvas = output
+  return result
+}
+
+function placePlant(ctx, b, x, y, image) {
+  ctx.save()
+  ctx.translate(x, y)
+  ctx.rotate(b.angle)
+  ctx.globalAlpha *= image.opacity
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(image.canvas, image.left, image.top, image.width, image.height)
+  ctx.restore()
+}
+
+function visibleFixedBeds(pond, view, visit) {
+  for (const b of pond.beds) {
+    if (b.loose) continue
+    bedImages(
+      b,
+      pond.width,
+      pond.height,
+      view.left - 5,
+      view.top - 5,
+      view.left + view.width + 5,
+      view.top + view.height + 5,
+      (x, y, co, si) => {
+        // Clip large or periodic plants in their own coordinates, with room for
+        // optical spread just outside the visible rectangle.
+        const px = view.left + view.width / 2 - x,
+          py = view.top + view.height / 2 - y
+        const cx = co * px + si * py,
+          cy = co * py - si * px
+        const rx = (Math.abs(co) * view.width + Math.abs(si) * view.height) / 2
+        const ry = (Math.abs(si) * view.width + Math.abs(co) * view.height) / 2
+        const g = b.shape,
+          left = Math.max(g.left, cx - rx) - 5,
+          right = Math.min(g.right, cx + rx) + 5
+        const top = Math.max(g.top, cy - ry) - 5,
+          bottom = Math.min(g.bottom, cy + ry) + 5
+        if (right <= left || bottom <= top) return
+        visit(b, x, y, co, si, left, top, right, bottom)
+      },
+    )
+  }
+}
+
+function drawSubstrate(ctx, pond, optics, view) {
   const w = pond.width,
     h = pond.height,
     rng = randomStream(pond.seed ^ 0x54e191)
   const soft = document.createElement('canvas')
-  const density = Math.min(0.82, (ctx.canvas.width / w) * 0.64, (ctx.canvas.height / h) * 0.64)
-  soft.width = Math.max(1, Math.ceil(w * density))
-  soft.height = Math.max(1, Math.ceil(h * density))
+  const sx = ctx.canvas.width / view.width,
+    sy = ctx.canvas.height / view.height
+  // Include material just outside the glass so its blur can enter the view.
+  const pad = Math.ceil(7 * Math.max(sx, sy))
+  soft.width = ctx.canvas.width + 2 * pad
+  soft.height = ctx.canvas.height + 2 * pad
+  const left = view.left - pad / sx,
+    top = view.top - pad / sy
+  const right = left + soft.width / sx,
+    bottom = top + soft.height / sy
   const distant = soft.getContext('2d', { alpha: false })
-  distant.setTransform(soft.width / w, 0, 0, soft.height / h, 0, 0)
   distant.fillStyle = '#fff'
-  distant.fillRect(0, 0, w, h)
+  distant.fillRect(0, 0, soft.width, soft.height)
+  distant.setTransform(sx, 0, 0, sy, -left * sx, -top * sy)
   distant.globalCompositeOperation = 'multiply'
   ctx.save()
   if (optics) {
@@ -561,17 +841,22 @@ function drawSubstrate(ctx, pond, optics) {
     floc(i % 4 === 0 ? distant : ctx, x, y, 3 + rng() ** 1.9 * 12, rng)
     if (i % 3 === 0) diatom(ctx, x + 6, y - 3, 2 + rng() * 6, rng() * TAU, rng, 0.7)
   }
-  for (const b of pond.beds) {
-    if (b.loose) continue
-    const plane = outsideFocus(b) ? distant : ctx
-    bedImages(b, w, h, 0, 0, w, h, (x, y) => drawBed(plane, b, x, y))
-  }
+  settledDebris(ctx, distant, pond)
   if (optics) {
     optics.substrate(ctx.canvas)
-    optics.plate.expose(ctx, soft, pond)
+    optics.plate.expose(ctx, soft, pond, view)
   } else {
-    ctx.imageSmoothingEnabled = true
-    ctx.drawImage(soft, 0, 0, w, h)
+    const blurred = softenArtwork(soft, 0.74 * sx)
+    ctx.imageSmoothingQuality = 'high'
+    ctx.globalAlpha *= 0.39
+    ctx.drawImage(blurred, left, top, right - left, bottom - top)
+    blurred.width = blurred.height = 0
+    ctx.globalAlpha = 1
+    visibleFixedBeds(pond, view, (b, x, y, co, si, left, top, right, bottom) => {
+      const image = plantArtwork(b, sx, left, top, right, bottom)
+      placePlant(ctx, b, x, y, image)
+      image.canvas.width = image.canvas.height = 0
+    })
   }
   ctx.restore()
   soft.width = soft.height = 0
@@ -774,8 +1059,8 @@ function drawAnatomy2D(ctx, c) {
     ctx.stroke()
   }
   if (c.plan.glass) {
-    body(0.43, 0.15, 0.33, 0.13, 'rgba(160,102,20,.75)')
-    body(0.6, -0.15, 0.31, 0.14, 'rgba(142,88,18,.76)')
+    body(0.43, 0.15, 0.33, 0.13, 'rgba(183,112,11,.87)')
+    body(0.6, -0.15, 0.31, 0.14, 'rgba(132,71,11,.86)')
     canal(
       [
         [0.08, 0],
@@ -801,18 +1086,36 @@ function drawAnatomy2D(ctx, c) {
     }
   } else if (c.plan.green) {
     for (const u of [0.26, 0.74]) {
-      body(u, 0, 0.205, 0.33, 'rgba(107,155,37,.73)')
-      for (const v of [-0.18, 0.13]) body(u + v * 0.23, v, 0.146, 0.074, 'rgba(79,114,23,.66)', v * 2.4)
+      body(u, 0, 0.205, 0.33, 'rgba(107,168,27,.85)')
+      for (const v of [-0.18, 0.13]) body(u + v * 0.23, v, 0.146, 0.074, 'rgba(53,99,14,.76)', v * 2.4)
       body(u + 0.024 * side, 0.027 * side, 0.037, 0.061, 'rgba(89,95,37,.65)')
     }
   } else if (c.plan.flag) {
-    const tint = c.genes.light > 0.57 ? 'rgba(76,134,29,.77)' : 'rgba(154,126,56,.62)'
+    const tint = c.genes.light > 0.57 ? 'rgba(64,142,16,.86)' : 'rgba(168,117,32,.76)'
     body(0.35, 0.17, 0.24, 0.102, tint, 0.15)
     body(0.6, -0.13, 0.23, 0.12, tint, -0.16)
     body(0.74, 0.11, 0.12, 0.08, tint)
-    if (c.genes.light > 0.48) body(0.83, 0.14 * side, 0.037, 0.065, 'rgba(148,58,18,.84)')
+    if (c.genes.light > 0.48) body(0.83, 0.14 * side, 0.037, 0.065, 'rgba(174,46,12,.94)')
   } else if (c.plan.slipper) {
-    body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(126,127,102,.42)', -0.13)
+    const id = c.pattern % 1349
+    const a = (id * 0.618034) % 1,
+      b = (id * 0.414214) % 1,
+      d = (id * 0.732051) % 1
+    body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(120,97,120,.56)', -0.13)
+    body(
+      0.27 + 0.14 * a,
+      (0.09 + 0.12 * b) * side,
+      0.04 + 0.045 * d,
+      0.061 + 0.06 * b,
+      'rgba(130,98,28,' + 0.76 * d + ')',
+    )
+    body(
+      0.62 + 0.12 * b,
+      (a - 0.5) * 0.43,
+      0.046 + 0.042 * b,
+      0.074 + 0.052 * d,
+      'rgba(95,121,32,' + 0.73 * a + ')',
+    )
     for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)')
     canal(
       [
@@ -824,7 +1127,7 @@ function drawAnatomy2D(ctx, c) {
       0.67,
     )
   } else if (c.plan.bell) {
-    body(0.55, -0.07 * side, 0.21, 0.18, 'rgba(161,125,70,.50)')
+    body(0.55, -0.07 * side, 0.24, 0.2, 'rgba(162,98,25,.70)')
     canal(
       [
         [0.08, 0.31 * side],
@@ -846,11 +1149,18 @@ function drawAnatomy2D(ctx, c) {
   } else if (c.plan.worm) {
     const gut = []
     for (let i = 1; i < SPINE - 1; i++) gut.push([i / (SPINE - 1), 0.05 * Math.sin(i * 0.8 + c.phase)])
-    canal(gut, 'rgba(147,102,49,.66)', 0.098 * W + 0.42)
-    body(0.155, 0, 0.07, 0.095, 'rgba(164,159,127,.46)')
+    canal(gut, 'rgba(153,83,20,.81)', 0.15 * W + 0.42)
+    canal(gut, 'rgba(213,159,73,.56)', 0.03 * W + 0.32)
+    body(0.155, 0, 0.07, 0.095, 'rgba(155,139,98,.57)')
   } else if (c.plan.bear) {
     for (let i = 0; i < 5; i++)
-      body(0.28 + i * 0.102, 0.05 * Math.sin(c.phase + i * 1.6), 0.096, 0.142, 'rgba(139,89,34,.51)')
+      body(
+        0.28 + i * 0.102,
+        0.05 * Math.sin(c.phase + i * 1.6),
+        0.099,
+        0.157,
+        i < 2 ? 'rgba(119,112,34,.68)' : 'rgba(148,73,19,.70)',
+      )
   }
 }
 
@@ -951,7 +1261,12 @@ function drawTissue2D(ctx, c, x, y) {
     for (const g of c.membrane.grains) {
       ctx.beginPath()
       ellipse(ctx, g.x, g.y, g.radius * 1.06, g.radius * 0.94)
-      ctx.fillStyle = g.tint < -0.28 ? 'rgba(226,235,219,.50)' : 'rgba(125,102,54,.66)'
+      ctx.fillStyle =
+        g.tint < -0.28
+          ? 'rgba(226,235,219,.50)'
+          : g.tint < 0.2
+          ? 'rgba(161,91,18,.80)'
+          : 'rgba(85,116,29,.78)'
       ctx.fill()
       ctx.lineWidth = 0.45
       ctx.strokeStyle = 'rgba(78,83,65,.44)'
@@ -976,27 +1291,15 @@ function drawTissue2D(ctx, c, x, y) {
 }
 
 const looseArtwork = new WeakMap()
-function drawLooseBed(ctx, b, x, y) {
+function drawLooseBed(ctx, b, x, y, ratio) {
   const source = b.source || b
   let cached = looseArtwork.get(source)
-  if (!cached) {
-    const { left, right, top, bottom } = b.shape,
-      ratio = outsideFocus(b) ? 0.58 : 2.5
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.ceil((right - left) * ratio)
-    canvas.height = Math.ceil((bottom - top) * ratio)
-    const local = canvas.getContext('2d')
-    local.setTransform(ratio, 0, 0, ratio, -left * ratio, -top * ratio)
-    local.globalCompositeOperation = 'multiply'
-    drawBed(local, { ...b, angle: 0 }, 0, 0)
-    cached = { canvas, left, top, width: canvas.width / ratio, height: canvas.height / ratio }
+  if (!cached || cached.ratio !== ratio) {
+    const g = b.shape
+    cached = plantArtwork(b, ratio, g.left - 5, g.top - 5, g.right + 5, g.bottom + 5)
     looseArtwork.set(source, cached)
   }
-  ctx.save()
-  ctx.translate(x, y)
-  ctx.rotate(b.angle)
-  ctx.drawImage(cached.canvas, cached.left, cached.top, cached.width, cached.height)
-  ctx.restore()
+  placePlant(ctx, b, x, y, cached)
 }
 
 function drawSuspension2D(ctx, pond) {
@@ -1054,17 +1357,29 @@ function drawSuspension2D(ctx, pond) {
   }
 }
 
-function drawSlide(ctx, pond, gpu) {
+function drawSlide(ctx, pond, gpu, view) {
   const w = pond.width,
     h = pond.height
   ctx.clearRect(0, 0, w, h)
-  for (const b of pond.beds) if (b.loose) bedImages(b, w, h, 0, 0, w, h, (x, y) => drawLooseBed(ctx, b, x, y))
+  const ratio = ctx.canvas.width / view.width
+  for (const b of pond.beds)
+    if (b.loose)
+      bedImages(
+        b,
+        w,
+        h,
+        view.left - 12,
+        view.top - 12,
+        view.left + view.width + 12,
+        view.top + view.height + 12,
+        (x, y) => drawLooseBed(ctx, b, x, y, ratio),
+      )
   if (!gpu) drawSuspension2D(ctx, pond)
   if (!gpu)
     for (const c of pond.remnants) {
       ctx.save()
       ctx.globalAlpha = c.fade
-      aroundEdges(c.x, c.y, c.bound + 3, w, h, (x, y) => drawTissue2D(ctx, c, x, y), c.entry?.axis)
+      aroundEdges(c.x, c.y, c.bound + 3, w, h, (x, y) => drawTissue2D(ctx, c, x, y), c.entry?.axis, view)
       ctx.restore()
     }
   for (const c of pond.cells)
@@ -1079,5 +1394,6 @@ function drawSlide(ctx, pond, gpu) {
         if (!gpu) drawTissue2D(ctx, c, x, y)
       },
       c.entry?.axis,
+      view,
     )
 }
