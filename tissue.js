@@ -2,6 +2,17 @@
 
 // Refract the procedural slide through the moving tissue hull. No specimen
 // textures are sampled: inclusions are evaluated in material coordinates.
+const tissueTypes = {
+  ciliate: 0,
+  diatom: 1,
+  desmid: 2,
+  amoeba: 3,
+  worm: 4,
+  tardigrade: 5,
+  flagellate: 6,
+  bell: 7,
+}
+
 const tissueVertex = `#version 300 es
 in vec2 corner;
 uniform vec4 bounds, pose;
@@ -29,14 +40,12 @@ uniform vec4 anatomy, life;
 uniform vec4 feedingSite;
 uniform vec4 cytoplasm[${CYTOPLASM_GRAINS}];
 uniform vec2 current;
-float hash(vec2 p){
-  vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));
-  q+=dot(q,q.yzx+33.33);
-  return fract((q.x+q.y)*q.z);
-}
-float noise2(vec2 p){
-  vec2 i=floor(p), f=fract(p);f=f*f*(3.-2.*f);
-  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+1.),f.x),f.y);
+uniform float markings;
+const float CILIATE=0., DIATOM=1., DESMID=2., AMOEBA=3., WORM=4., BEAR=5., FLAGELLATE=6., BELL=7.;
+${opticalNoise}
+float organ(vec2 p,vec2 center,vec2 radius){
+  vec2 q=(p-center)/radius;
+  return 1.-smoothstep(.56,1.10,dot(q,q));
 }
 void main(){
   float d=10000., depthSum=0., weights=0.;
@@ -45,7 +54,7 @@ void main(){
   vec2 material=vec2(0.);
   float blend=clamp(anatomy.y*.067,.55,1.95);
   float membraneRadius=.5*sqrt(anatomy.x*anatomy.y), advancing=0.;
-  if(anatomy.w==3.){
+  if(anatomy.w==AMOEBA){
     // Smooth polar contour. Sampling directions are a mesh, not anatomical lobes.
     float q=dot(local,local)<.000001?0.:fract(atan(local.y,local.x)/6.2831853+1.)*float(pieces);
     int j=int(floor(q));float t=fract(q),t2=t*t;
@@ -67,7 +76,7 @@ void main(){
     float r=mix(a.z,b.z,t), rr=dot(v,v), dist=sqrt(rr)-r;
     float z2=max(0.,r*r-rr)*invHalfWidth2;
     depthSum+=z2*z2*z2;
-    if(i<10&&anatomy.w!=3.&&anatomy.w!=5.){
+    if(i<10&&anatomy.w!=AMOEBA&&anatomy.w!=BEAR){
       // Map both directions of the tangent plane, including the round ends.
       // Smoothly interpolate the maps across joints instead of selecting
       // a different set of texture coordinates on each side of an overlap.
@@ -79,13 +88,14 @@ void main(){
     float join=max(blend-abs(d-dist),0.)/blend;
     d=min(d,dist)-join*join*blend*.25;
   }
-  float aa=clamp(fwidth(d),.25,2.5), focus=life.w;
+  float focus=smoothstep(.62,1.,life.w);
+  float aa=clamp(fwidth(d),.25,2.5)+.30*focus;
   float chamber=pow(depthSum,1./6.);
-  float shell=exp(-abs(d+.09)/(.22+aa*.19+focus*.18));
+  float shell=exp(-abs(d+.10)/(.23+aa*.23+focus*.21));
   // Broad, lobed cells carry a continuous planar cytoplasm through all
   // pseudopods. Its coordinates stay defined even away from the axial spine.
-  vec2 uv=(anatomy.w==3.||anatomy.w==5.) ? vec2(anatomy.x*.5-local.x,local.y) : material/max(weights,.00001);
-  if(anatomy.w==3.){
+  vec2 uv=(anatomy.w==AMOEBA||anatomy.w==BEAR) ? vec2(anatomy.x*.5-local.x,local.y) : material/max(weights,.00001);
+  if(anatomy.w==AMOEBA){
     float radial=length(local)/membraneRadius;
     float squeeze=clamp(.5*sqrt(anatomy.x*anatomy.y)/membraneRadius,.42,1.65);
     vec2 flowing=local*mix(1.,squeeze,.78*smoothstep(.04,1.,radial));
@@ -93,12 +103,12 @@ void main(){
   }
   float axial=clamp(uv.x/anatomy.x,0.,1.),across=uv.y;
   vec2 m=uv+life.x+vec2(.23*sin(life.z+uv.y*.13),.15*cos(life.z*.7+uv.x*.11));
-  if(anatomy.w==3.)m+=current;
+  if(anatomy.w==AMOEBA)m+=current;
   float slow=noise2(m*.13), fine=noise2(m*.96), dust=noise2(m*2.25);
   float grain=.52*fine+.31*noise2(m*.42)+.17*dust;
   float gut=(1.-smoothstep(.14,.74,abs(across/(anatomy.y*.43)-.21*sin(axial*8.+life.x))))
     *smoothstep(.06,.28,axial)*(1.-smoothstep(.66,.96,axial));
-  if(anatomy.w==3.)gut=.14+.8*smoothstep(.35,.78,slow*.72+noise2(m*.22+3.8)*.34);
+  if(anatomy.w==AMOEBA)gut=.14+.8*smoothstep(.35,.78,slow*.72+noise2(m*.22+3.8)*.34);
   float sediment=clamp((slow*.53+grain*.6-.24)*1.6,0.,1.);
   float relief=chamber*(.52+.08*slow+.07*gut*sediment);
   vec2 slope=vec2(dFdx(relief),dFdy(relief))/max(aa,.6);
@@ -107,7 +117,6 @@ void main(){
   if(d>2.8+aa) discard;
   // Derivatives above need neighbouring fragments. Only surviving tissue
   // pixels need the nine-cell inclusion search and pigment detail below.
-  float chloroplast=smoothstep(.43,.76,noise2(m*.32)+.13*sin(m.x*.87+m.y*.57))*anatomy.z;
   vec2 cell=m/(1.8+.81*anatomy.z), id=floor(cell), f=fract(cell)-.5;
   float inclusion=2.,darkCore=0.;
   for(int ix=-1;ix<=1;ix++) for(int iy=-1;iy<=1;iy++){
@@ -122,34 +131,108 @@ void main(){
   float lenses=exp(-14.*abs(inclusion))*chamber;
   float core=(1.-smoothstep(-.09,.04,inclusion))*chamber;
   vec3 medium=texture(slide,screenUV+clamp(slope*12.,vec2(-3.),vec2(3.))/viewSize).rgb;
-  vec3 col=medium;
-  col-=chamber*(vec3(.037,.035,.034)+vec3(.11,.095,.08)*sediment);
-  vec3 pigment=mix(vec3(.45,.30,.137),vec3(.31,.40,.13),smoothstep(.21,.78,anatomy.z));
-  col=mix(col,pigment,clamp(chamber*(.63*gut*sediment*life.y+.48*chloroplast*sediment),0.,.84));
-  float glass=float(anatomy.w==1.), green=float(anatomy.w==2.), worm=float(anatomy.w==4.);
-  float textureStrength=1.-.46*glass-.45*worm;
-  col-=textureStrength*(vec3(.13,.12,.095)*lenses+vec3(.052,.052,.044)*core*darkCore);
-  if(glass>.5){
-    float valve=1.-smoothstep(.07,.56,abs(abs(axial-.5)-.22)*1.8+abs(across/anatomy.y)*.59);
-    col=mix(col,vec3(.52,.38,.18),.55*valve*chamber);
-    float ribs=.5+.5*cos(uv.x*3.1+.32*abs(across));
-    col-=vec3(.071)*ribs*chamber*clamp(abs(across)*.68,0.,1.);
-    col+=vec3(.064)*exp(-abs(across)*2.)*chamber;
-  }else if(green>.5){
-    float lobes=.5+.5*cos(axial*13.+.7*sin(uv.y*.26));
-    col=mix(col,vec3(.32,.45,.16),(.37+.32*lobes)*chamber*sediment);
-  }else if(worm>.5){
-    float centre=(across-.09*anatomy.y*sin(axial*8.+life.x))/(.55+.053*anatomy.y);
-    float lumen=exp(-centre*centre);
-    col=mix(col,vec3(.52,.39,.24),lumen*gut*.47);
+  // Unstained tissue transmits most of the field. Optical depth accumulates
+  // locally in pigment, digestive contents, or the mineral valve.
+  float depth=clamp(chamber,0.,1.3);
+  vec2 p=vec2(axial,across/anatomy.y);
+  float side=markings<.5?-1.:1.;
+  float load=clamp(life.y,.50,1.37);
+  vec3 tau=vec3(.026,.032,.040)*(.60+.70*sediment);
+  float textureStrength=.68;
+  // The anatomy is fixed in the body's own coordinates. Short-range
+  // variations break up plastid margins and pigment without shifting the hull.
+  vec2 tissueWarp=vec2(slow-.5,fine*.6+slow*.4-.5);
+  vec2 q=p+tissueWarp*vec2(.067,.107);
+  float packing=.60+.79*sediment+.47*smoothstep(.55,.80,fine*.62+slow*.38);
+  if(anatomy.w==DIATOM){
+    float vein=.033*sin(axial*7.+markings*4.);
+    float transverse=q.y-vein;
+    float leftPlate=organ(vec2(q.x,transverse-.045*sin(q.x*9.)),vec2(.43,.15),vec2(.36,.14));
+    float rightPlate=organ(vec2(q.x,transverse+.04*sin(q.x*12.+2.)),vec2(.58,-.15),vec2(.34,.15));
+    tau+=vec3(.085,.14,.35)+vec3(.43,.99,2.13)*(leftPlate+rightPlate)*packing;
+    float axialLine=across-vein*anatomy.y;
+    float ribs=pow(.5+.5*cos(uv.x*4.3+.57*abs(axialLine)),3.);
+    tau+=vec3(.20,.24,.26)*ribs*smoothstep(.22,1.2,abs(axialLine));
+    tau*=1.-.51*exp(-2.4*abs(axialLine));
+    textureStrength=.20;
+  }else if(anatomy.w==DESMID){
+    float halfCenter=axial<.5?.265:.735;
+    vec2 lobe=(q-vec2(halfCenter,.022*side))/vec2(.24,.41);
+    float radial=length(lobe),angle=radial<.001?0.:atan(lobe.y,lobe.x);
+    float folds=.5+.5*cos(4.*angle+2.4*slow+markings*4.);
+    float margin=.89+.18*(folds-.5)+.15*(fine-.5);
+    float waist=smoothstep(.014,.091,abs(q.x-.5));
+    float plastid=waist*(1.-smoothstep(margin-.22,margin+.10,radial));
+    float furrow=folds*smoothstep(.19,.65,radial);
+    tau+=plastid*(vec3(.85,.40,2.0)+vec3(.46,.52,.63)*furrow)*(.54+.62*packing);
+    float pyrenoid=organ(p,vec2(halfCenter+.031*side,.032*side),vec2(.037,.063));
+    tau+=vec3(.27,.33,.25)*pyrenoid;
+    textureStrength=.38;
+  }else if(anatomy.w==FLAGELLATE){
+    vec2 bent=q+vec2(0.,.082*sin(10.*q.x+4.*markings));
+    float plates=organ(bent,vec2(.33,.17),vec2(.26,.13))+organ(bent,vec2(.61,-.14),vec2(.25,.15))
+      +.70*organ(q,vec2(.72,.10),vec2(.13,.10));
+    float photo=smoothstep(.33,.82,anatomy.z);
+    float clearings=smoothstep(.54,.78,fine+.21*(slow-.5));
+    tau+=mix(vec3(.21,.36,.53),vec3(.76,.39,1.85),photo)*plates*packing*(1.-.51*clearings);
+    float stigma=organ(q,vec2(.81+.045*markings,.14*side),vec2(.038,.064));
+    tau+=vec3(.30,1.77,2.02)*photo*stigma;
+    textureStrength=.43;
+  }else if(anatomy.w==CILIATE){
+    float groove=(p.y-side*(.29-.73*(p.x-.17)))*anatomy.y;
+    float oral=exp(-groove*groove*.52)*smoothstep(.08,.17,axial)*(1.-smoothstep(.39,.53,axial));
+    float vacuoles=organ(p,vec2(.17,-side*.035),vec2(.060,.112))+
+      organ(p,vec2(.79,side*.055),vec2(.072,.122));
+    float nucleus=organ(q+vec2(0.,.053*sin(axial*12.)),vec2(.53,-side*.073),vec2(.166,.13));
+    float endoplasm=smoothstep(.26,.78,.62*slow+.38*fine)*gut;
+    // The pellicle carries rows of basal bodies toward the oral groove.
+    float rows=pow(.5+.5*cos(uv.y*2.65+.55*sin(axial*8.+markings)),5.);
+    float pellicle=rows*(.35+.65*pow(.5+.5*cos(uv.x*3.45),3.))*smoothstep(.12,.39,abs(p.y));
+    tau+=vec3(.070,.037,.016)*sediment+vec3(.24,.32,.28)*endoplasm*load;
+    tau+=vec3(.20,.28,.17)*nucleus*(.69+.52*grain)+vec3(.090,.083,.066)*pellicle;
+    tau*=1.-.77*min(1.,oral+vacuoles);
+    tau+=vec3(.20,.24,.24)*exp(-4.3*abs(groove-1.05))*smoothstep(.14,.25,axial)*(1.-smoothstep(.40,.51,axial));
+  }else if(anatomy.w==BELL){
+    float cup=1.-smoothstep(.16,.55,axial);
+    float funnel=abs(p.y-side*(.19-axial*.39))*anatomy.y;
+    float lip=exp(-abs(axial-(.072+.19*p.y*p.y))*anatomy.x*1.42)*(.37+.63*smoothstep(.06,.32,abs(p.y)));
+    float basal=organ(q,vec2(.53,-side*.08),vec2(.28,.26));
+    float band=(p.y-side*(.11-.22*sin(6.4*p.x)))*anatomy.y;
+    float nucleus=exp(-band*band*.42)*smoothstep(.30,.41,axial)*(1.-smoothstep(.58,.73,axial));
+    tau+=vec3(.22,.48,.78)*basal*(.28+1.05*sediment)*load+vec3(.16,.18,.13)*nucleus;
+    tau+=vec3(.27,.30,.25)*(lip+cup*exp(-2.8*abs(funnel-1.15)));
+    tau*=1.-.70*cup*exp(-funnel*funnel*.81);
+  }else if(anatomy.w==WORM){
+    float tract=(across-.065*anatomy.y*sin(axial*8.+life.x))/(.42+.068*anatomy.y);
+    float midgut=exp(-tract*tract)*smoothstep(.07,.28,axial)*(1.-smoothstep(.74,.96,axial));
+    float lumen=1.-.34*exp(-tract*tract*8.);
+    tau+=vec3(.46,.86,1.40)*midgut*lumen*(.26+1.29*sediment)*load;
+    float muscles=exp(-abs(abs(p.y)-.28)*anatomy.y*1.9);
+    tau+=vec3(.062,.070,.055)*muscles*smoothstep(.08,.23,axial)*(1.-smoothstep(.76,.97,axial));
+    float pharynx=organ(q,vec2(.165,0.),vec2(.095,.102));
+    tau+=vec3(.14,.18,.19)*pharynx;
+    tau+=vec3(.035)*(.5+.5*cos(uv.x*3.8))*smoothstep(.24,.42,abs(p.y));
+    textureStrength=.25;
+  }else if(anatomy.w==BEAR){
+    float grains=smoothstep(.35,.76,slow*.55+grain*.63);
+    float gutWall=.68+.32*cos(axial*29.6+slow*1.9+1.6*markings);
+    tau+=vec3(.62,1.23,2.12)*gut*(.23+grains*.91)*(.69+.37*gutWall)*load;
+    textureStrength=.61;
+  }else if(anatomy.w==AMOEBA){
+    tau+=vec3(.11,.115,.148)*gut*(.22+sediment)+vec3(.065,.077,.054)*packing*grain;
+    textureStrength=.58;
   }
-  if(anatomy.w==5.){
+  vec3 col=medium*exp(-depth*tau);
+  col-=textureStrength*(1.-.32*focus)*(vec3(.16,.145,.12)*lenses+vec3(.058,.056,.048)*core*darkCore);
+  if(anatomy.w==BEAR){
     // Transparent cuticle, four trunk folds and a narrow buccal tube
     // leading into a muscular pharyngeal bulb.
     float trunk=1.-smoothstep(.30,.53,abs(across)/anatomy.y);
     float collar=pow(.5+.5*cos((axial-.045)*25.76+.44*across/anatomy.y),13.);
-    col-=vec3(.055,.053,.046)*collar*chamber*trunk;
-    float channel=exp(-pow(across/(.42+.006*anatomy.x),2.));
+    float flank=smoothstep(.08,.29,abs(p.y));
+    col-=vec3(.070,.065,.054)*collar*chamber*trunk*(.68+.87*flank);
+    float tube=across/(.42+.006*anatomy.x);
+    float channel=exp(-tube*tube);
     float front=1.-smoothstep(.125,.22,axial);
     col-=vec3(.17,.15,.11)*channel*front*chamber;
     col-=vec3(.08,.063,.041)*channel*front*feedingSite.z*(.5+.5*cos(axial*44.-feedingSite.w));
@@ -158,11 +241,9 @@ void main(){
     col-=vec3(.11,.1,.078)*exp(-8.*abs(length(bulb)-.83))*chamber;
     float stylet=abs(across)-(.58+axial*anatomy.y*.61);
     col-=vec3(.113,.107,.091)*exp(-abs(stylet)*2.4)*front*chamber;
-    float grains=smoothstep(.4,.73,slow*.57+grain*.66);
-    col=mix(col,vec3(.44,.335,.18),gut*grains*chamber*.59);
     col+=vec3(.03)*collar*oblique*inside;
   }
-  if(anatomy.w==3.){
+  if(anatomy.w==AMOEBA){
     float clearCap=(.12+.18*advancing)*membraneRadius;
     col=mix(medium*.985,col,.23+.77*smoothstep(0.,max(.6,clearCap),-d));
     // Individually advected inclusions make internal streams visible
@@ -171,11 +252,13 @@ void main(){
       vec4 g=cytoplasm[i];
       vec2 q=(local-g.xy)*vec2(.94,1.06);
       float distance=length(q),r=g.z;
+      if(distance>r+aa*2.4)continue;
       float a=1.-smoothstep(r-aa*.43,r+aa*.43,distance);
       float rim=exp(-abs(distance-r)*2.8/max(.45,aa))*.31;
-      vec3 pigment=g.w<-.28?mix(medium,vec3(.88,.9,.84),.26):
-        mix(vec3(.40,.34,.21),vec3(.51,.52,.27),.5+.5*g.w);
-      col=mix(col,pigment,a*(g.w<-.28?.55:.66));
+      float thickness=sqrt(max(0.,1.-dot(q,q)/max(.01,r*r)));
+      vec3 inclusionDepth=mix(vec3(.56,.86,1.46),vec3(.76,.66,1.12),.5+.5*g.w);
+      vec3 pigment=g.w<-.28?medium*1.012:medium*exp(-thickness*inclusionDepth*(.65+.64*fine));
+      col=mix(col,pigment,a*(g.w<-.28?.68:.85));
       col-=vec3(.24,.23,.205)*rim;
       float glint=length(q+vec2(.30,.35)*r)/max(.3,r);
       col+=vec3(.10)*exp(-glint*glint*12.)*a;
@@ -183,13 +266,19 @@ void main(){
   }
   float meal=feedingSite.z*exp(-dot(local-feedingSite.xy,local-feedingSite.xy)/max(1.5,anatomy.y*.6));
   col=mix(col,vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
-  col+=vec3(.12)*core*(1.-darkCore)+vec3((grain-.51)*.19*chamber);
+  col+=textureStrength*(vec3(.12)*core*(1.-darkCore)+vec3((grain-.51)*.19*chamber));
   col+=vec3(clamp(dot(slope,vec2(-1.7,1.04)),-.19,.19))*.54;
-  col-=shell*vec3(.32,.33,.30);
+  col-=shell*vec3(.39,.40,.36);
   col+=oblique*shell*vec3(.14,.14,.13)+exp(-abs(d-.79)/(.35+aa*.24))*vec3(.11,.12,.112);
   col+=vec3(.012,-.002,-.012)*oblique*shell;
   float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
-  pixel=vec4(clamp(col,0.,1.),coverage*visibility);
+  // Factor the observed colour into a translucent layer over the original field.
+  // This lets a loose strand or another cell show through an unpigmented lobe.
+  vec3 field=texture(slide,screenUV).rgb;
+  vec3 change=clamp(col,0.,1.)-field;
+  vec3 need=max(-change/max(field,vec3(.001)),change/max(1.-field,vec3(.001)));
+  float opacity=clamp(max(need.r,max(need.g,need.b))+.065,.10,1.);
+  pixel=vec4(clamp(field+change/opacity,0.,1.),coverage*visibility*opacity);
 }`
 
 class Tissue {
@@ -233,6 +322,7 @@ class Tissue {
       'cytoplasm[0]',
       'current',
       'visibility',
+      'markings',
     ])
       this.u[name] = gl.getUniformLocation(program, name)
     const buffer = gl.createBuffer()
@@ -252,6 +342,7 @@ class Tissue {
     gl.uniform1i(this.u.slide, 0)
     gl.enable(gl.BLEND)
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    this.plate = new BrightfieldPlate(gl, this.tex)
     this.grains = new Float32Array(CYTOPLASM_GRAINS * 4)
     this.starts = new Float32Array((MAX_NODES - 1) * 4)
     this.ends = new Float32Array((MAX_NODES - 1) * 4)
@@ -259,6 +350,7 @@ class Tissue {
   substrate(canvas) {
     const gl = this.gl
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
+    gl.activeTexture(gl.TEXTURE0)
     gl.bindTexture(gl.TEXTURE_2D, this.tex)
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, canvas)
   }
@@ -308,18 +400,8 @@ class Tissue {
         gl.uniform1i(u.pieces, c.nodeCount - 1)
         gl.uniform4f(u.bounds, x0, y0, x1, y1)
         gl.uniform1f(u.visibility, c.fade ?? 1)
-        const material = c.plan.bear
-          ? 5
-          : c.plan.glass
-          ? 1
-          : c.plan.green
-          ? 2
-          : c.plan.lobe
-          ? 3
-          : c.plan.worm
-          ? 4
-          : 0
-        gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, material)
+        gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, tissueTypes[c.genes.form])
+        gl.uniform1f(u.markings, c.genes.markings)
         if (c.membrane) {
           for (let i = 0; i < c.membrane.grains.length; i++) {
             const g = c.membrane.grains[i],
@@ -351,7 +433,7 @@ class Tissue {
           c.pattern % 1349,
           0.46 + (0.77 * c.energy) / c.reserve,
           c.gait * 0.14,
-          (c.pattern % 79) / 79,
+          c.stalk?.bed ? c.stalk.bed.phase / TAU : (c.pattern % 79) / 79,
         )
         aroundEdges(
           c.x,

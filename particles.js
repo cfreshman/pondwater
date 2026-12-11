@@ -33,12 +33,13 @@ const grainVertex = `#version 300 es
 in vec2 corner;
 in vec4 ellipse;
 in vec2 angleAndStroke;
+in float isBacterium;
 in vec4 fillColor, rimColor;
 uniform vec2 viewSize;
 uniform float worldPixel;
 out vec2 local;
 flat out vec2 radius;
-flat out float stroke;
+flat out float stroke, bacterium;
 flat out vec4 fill, rim;
 void main(){
   radius=ellipse.zw;
@@ -47,13 +48,13 @@ void main(){
   float c=cos(angleAndStroke.x),s=sin(angleAndStroke.x);
   vec2 world=ellipse.xy+mat2(c,s,-s,c)*local;
   gl_Position=vec4(world/viewSize*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
-  fill=fillColor;rim=rimColor;
+  fill=fillColor;rim=rimColor;bacterium=isBacterium;
 }`
 const grainFragment = `#version 300 es
 precision highp float;
 in vec2 local;
 flat in vec2 radius;
-flat in float stroke;
+flat in float stroke, bacterium;
 flat in vec4 fill,rim;
 out vec4 pixel;
 void main(){
@@ -63,8 +64,16 @@ void main(){
   float aa=max(.0001,fwidth(d));
   float interior=clamp(.5-d/aa,0.,1.)*fill.a;
   float line=(clamp(.5-(d-stroke*.5)/aa,0.,1.)-clamp(.5-(d+stroke*.5)/aa,0.,1.))*rim.a;
+  vec3 material=fill.rgb;
+  if(bacterium>.5){
+    // Sub-resolution cells scatter light. A resolved rod shows a denser centre.
+    float resolved=smoothstep(.75,2.8,radius.x/aa);
+    float nucleoid=exp(-dot(q*vec2(1.7,3.1),q*vec2(1.7,3.1)));
+    material*=1.-.23*resolved*nucleoid;
+    interior*=.84+.28*max(0.,1.-dot(q,q));
+  }
   float alpha=line+interior*(1.-line);
-  pixel=vec4((rim.rgb*line+fill.rgb*interior*(1.-line))/max(.00001,alpha),alpha);
+  pixel=vec4((rim.rgb*line+material*interior*(1.-line))/max(.00001,alpha),alpha);
 }`
 
 // One instanced draw for all grains, silt, cysts and resolved bacteria.
@@ -85,12 +94,13 @@ class ParticleLayer {
     for (const [name, length, type, normalized, byteOffset] of [
       ['ellipse', 4, gl.FLOAT, false, 0],
       ['angleAndStroke', 2, gl.FLOAT, false, 16],
-      ['fillColor', 4, gl.UNSIGNED_BYTE, true, 24],
-      ['rimColor', 4, gl.UNSIGNED_BYTE, true, 28],
+      ['isBacterium', 1, gl.FLOAT, false, 24],
+      ['fillColor', 4, gl.UNSIGNED_BYTE, true, 28],
+      ['rimColor', 4, gl.UNSIGNED_BYTE, true, 32],
     ]) {
       const loc = slot(name)
       gl.enableVertexAttribArray(loc)
-      gl.vertexAttribPointer(loc, length, type, normalized, 32, byteOffset)
+      gl.vertexAttribPointer(loc, length, type, normalized, 36, byteOffset)
       gl.vertexAttribDivisor(loc, 1)
     }
     this.size = gl.getUniformLocation(this.program, 'viewSize')
@@ -99,8 +109,8 @@ class ParticleLayer {
     gl.bindVertexArray(null)
   }
 
-  add(x, y, rx, ry, angle, width, fill, alpha, rim, rimAlpha) {
-    const i = this.count++ * 8,
+  add(x, y, rx, ry, angle, width, fill, alpha, rim, rimAlpha, bacterium = false) {
+    const i = this.count++ * 9,
       f = this.floats,
       b = this.bytes
     f[i] = x
@@ -109,7 +119,8 @@ class ParticleLayer {
     f[i + 3] = ry
     f[i + 4] = angle
     f[i + 5] = width
-    const j = i * 4 + 24
+    f[i + 6] = Number(bacterium)
+    const j = i * 4 + 28
     b[j] = fill >> 16
     b[j + 1] = fill >> 8
     b[j + 2] = fill
@@ -127,7 +138,7 @@ class ParticleLayer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer)
     if (needed > this.capacity) {
       this.capacity = 2 ** Math.ceil(Math.log2(Math.max(64, needed)))
-      this.bytes = new Uint8Array(this.capacity * 32)
+      this.bytes = new Uint8Array(this.capacity * 36)
       this.floats = new Float32Array(this.bytes.buffer)
       gl.bufferData(gl.ARRAY_BUFFER, this.bytes.byteLength, gl.DYNAMIC_DRAW)
     }
@@ -137,7 +148,7 @@ class ParticleLayer {
         if (b.value <= 0.012) continue
         const r = Math.sqrt(b.value) * 0.65,
           plane = Math.min(2, Math.floor(b.depth * 3))
-        const fill = plane === 0 ? 0x6f725d : plane === 1 ? 0x595e48 : 0x464f41
+        const fill = plane === 0 ? 0x778467 : plane === 1 ? 0x53644b : 0x40553f
         this.add(
           b.x,
           b.y,
@@ -146,9 +157,10 @@ class ParticleLayer {
           b.angle,
           0.32,
           fill,
-          plane === 0 ? 0.22 : plane === 1 ? 0.37 : 0.5,
+          plane === 0 ? 0.24 : plane === 1 ? 0.43 : 0.58,
           0xebeddb,
           0.56,
+          true,
         )
       }
     }
@@ -173,11 +185,11 @@ class ParticleLayer {
         this.add(f.x, f.y, s * 0.71, s * 0.42, f.angle + 0.22, 0, 0x717d50, 0.44, 0, 0)
       } else {
         const s = 0.5 + Math.sqrt(f.value) * 0.64
-        const color = f.detritus ? 0x785c35 : (Math.round(105 + 35 * f.chemistry) << 16) | 0x7c42
+        const color = f.detritus ? 0x7d4e20 : (Math.round(105 + 35 * f.chemistry) << 16) | 0x8730
         this.add(f.x, f.y, s * 1.18, s * 0.69, f.angle, 0.43, color, f.detritus ? 0.73 : 0.7, 0xdbe2be, 0.72)
       }
     }
-    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.bytes, 0, this.count * 32)
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.bytes, 0, this.count * 36)
     gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
     gl.uniform2f(this.size, pond.width, pond.height)

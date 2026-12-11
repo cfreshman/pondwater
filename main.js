@@ -44,8 +44,7 @@ function paint(scene = pond) {
   if (tissue) tissue.draw(scene)
 }
 function drawField() {
-  drawSubstrate(ground, pond)
-  if (tissue) tissue.substrate(substrate)
+  drawSubstrate(ground, pond, tissue)
   paint()
 }
 function fit() {
@@ -127,8 +126,7 @@ tissueCanvas.addEventListener('webglcontextlost', (event) => {
 })
 tissueCanvas.addEventListener('webglcontextrestored', () => {
   tissue = Tissue.open(tissueCanvas)
-  if (tissue && pond && !settlingSteps) tissue.substrate(substrate)
-  paint()
+  if (pond && !settlingSteps) drawField()
 })
 new ResizeObserver(queueFit).observe(stage)
 window.addEventListener('resize', queueFit)

@@ -39,11 +39,11 @@ function illumination(ctx, pond, rng) {
         (noise[k + cols] * (1 - u) + noise[k + cols + 1] * u) * v
       salt = (Math.imul(salt, 1664525) + 1013904223) | 0
       const grain = (salt >>> 27) * 0.13 - 2
-      const l = 201 + 10.5 * (1 - sx * sx - sy * sy) + 3.8 * cloud + grain
+      const l = 218 + 6.8 * (1 - sx * sx - sy * sy) + 3.6 * cloud + grain * 0.72
       const p = (y * w + x) * 4
-      data[p] = l - 2.2
-      data[p + 1] = l + 1.35
-      data[p + 2] = l - 0.85 + sy * 1.4
+      data[p] = l - 7.2
+      data[p + 1] = l + 9.2
+      data[p + 2] = l + 0.8 + sy * 1.2
       data[p + 3] = 255
     }
   }
@@ -72,27 +72,35 @@ function diatom(ctx, x, y, half, angle, rng, alpha = 1, width) {
   shell.moveTo(-half, 0)
   shell.bezierCurveTo(-half * 0.55, -w, half * 0.42, -w * 1.08, half, 0)
   shell.bezierCurveTo(half * 0.58, w * 0.68, -half * 0.46, w, -half, 0)
-  ctx.strokeStyle = 'rgba(234,238,220,.88)'
+  ctx.strokeStyle = 'rgba(245,239,202,.79)'
   ctx.lineWidth = 1.42
   ctx.stroke(shell)
-  ctx.fillStyle = 'rgba(167,150,94,.21)'
+  ctx.fillStyle = 'rgba(201,164,79,.31)'
   ctx.fill(shell)
-  ctx.strokeStyle = 'rgba(75,78,64,.58)'
+  ctx.strokeStyle = 'rgba(56,48,29,.85)'
   ctx.lineWidth = 0.59
   ctx.stroke(shell)
   ctx.save()
   ctx.clip(shell)
-  ctx.fillStyle = 'rgba(146,119,52,.53)'
-  for (let k = 0; k < 2; k++) {
+  // Paired golden chloroplasts flank the clear longitudinal raphe.
+  const pigment = 0.58 + 0.4 * rng()
+  for (const side of [-1, 1]) {
+    const cx = side * (chipped + 0.085 * half),
+      cy = side * w * (0.22 + rng() * 0.1)
+    const rx = half * (0.42 + 0.19 * rng()),
+      ry = w * (0.19 + 0.085 * rng())
+    ctx.fillStyle = 'rgba(160,96,23,' + pigment + ')'
     ctx.beginPath()
-    ellipse(
-      ctx,
-      (k - 0.5) * half * 0.66 + chipped,
-      w * (rng() - 0.5) * 0.25,
-      half * (0.13 + 0.18 * rng()),
-      w * 0.44,
-      (rng() - 0.5) * 0.14,
-    )
+    ellipse(ctx, cx, cy, rx, ry, (rng() - 0.5) * 0.055)
+    ctx.fill()
+    ctx.beginPath()
+    for (let j = 0; j < 7; j++) {
+      const u = rng() - 0.5
+      const x = cx + u * rx * 1.65,
+        y = cy + (rng() - 0.5) * ry * (1 - u * u * 3)
+      ellipse(ctx, x, y, Math.max(0.13, ry * 0.31), Math.max(0.1, ry * 0.21))
+    }
+    ctx.fillStyle = 'rgba(98,64,19,.61)'
     ctx.fill()
   }
   ctx.beginPath()
@@ -101,7 +109,7 @@ function diatom(ctx, x, y, half, angle, rng, alpha = 1, width) {
     ctx.moveTo(s * half - r * 0.11, -r)
     ctx.quadraticCurveTo(s * half + r * 0.18, 0, s * half, r)
   }
-  ctx.strokeStyle = 'rgba(83,83,60,.37)'
+  ctx.strokeStyle = 'rgba(96,71,34,.55)'
   ctx.lineWidth = 0.37
   ctx.stroke()
   ctx.beginPath()
@@ -119,17 +127,31 @@ function floc(ctx, x, y, size, rng) {
   for (let i = 0; i < islands; i++) {
     const px = x + (rng() - rng()) * size,
       py = y + (rng() - rng()) * size * 0.58
-    const radius = size * (0.04 + 0.27 * rng() ** 2)
-    const tint = rng()
-    for (let j = 0; j < 38; j++) {
-      const a = rng() * TAU,
-        d = radius * Math.sqrt(rng()),
-        r = 0.25 + rng() ** 2 * radius * 0.45
+    const radius = size * (0.04 + 0.27 * rng() ** 2),
+      tint = rng()
+    // A few translucent deposits build up a dark centre where they overlap.
+    for (let layer = 0; layer < 3; layer++) {
       ctx.beginPath()
-      ellipse(ctx, px + Math.cos(a) * d, py + Math.sin(a) * d, r * 1.4, r, a)
-      ctx.fillStyle = tint > 0.55 ? 'rgba(83,83,37,.24)' : 'rgba(120,87,42,.25)'
+      for (let j = 0; j < 13; j++) {
+        const a = rng() * TAU,
+          d = radius * Math.sqrt(rng()),
+          r = 0.25 + rng() ** 2 * radius * 0.45
+        const x = px + Math.cos(a) * d,
+          y = py + Math.sin(a) * d,
+          phase = rng() * TAU
+        for (let k = 0; k < 6; k++) {
+          const theta = phase + (k * TAU) / 6,
+            span = r * (0.62 + 0.62 * rng())
+          const ex = x + Math.cos(theta) * span * 1.32,
+            ey = y + Math.sin(theta) * span
+          if (k) ctx.lineTo(ex, ey)
+          else ctx.moveTo(ex, ey)
+        }
+        ctx.closePath()
+      }
+      ctx.fillStyle = tint > 0.55 ? 'rgba(70,66,25,.53)' : 'rgba(134,67,22,.56)'
       ctx.fill()
-      ctx.strokeStyle = 'rgba(91,75,41,.21)'
+      ctx.strokeStyle = 'rgba(84,52,27,.36)'
       ctx.lineWidth = 0.39
       ctx.stroke()
     }
@@ -144,6 +166,7 @@ function algalStrand(ctx, s, rng) {
     width = s.width,
     length = s.length
   const radius = (t) => width * (0.92 + 0.08 * Math.sin(t * 11 + s.phase))
+  const olive = rng()
   const membrane = new Path2D(),
     samples = Math.max(8, count * 3)
   for (let k = 0; k <= samples; k++) {
@@ -161,9 +184,9 @@ function algalStrand(ctx, s, rng) {
   ctx.strokeStyle = 'rgba(243,241,212,.83)'
   ctx.lineWidth = 1.7
   ctx.stroke(membrane)
-  ctx.fillStyle = 'rgba(160,167,98,.27)'
+  ctx.fillStyle = 'rgba(159,192,72,.40)'
   ctx.fill(membrane)
-  ctx.strokeStyle = 'rgba(71,87,52,.66)'
+  ctx.strokeStyle = 'rgba(44,62,27,.82)'
   ctx.lineWidth = 0.75
   ctx.stroke(membrane)
   ctx.clip(membrane)
@@ -174,7 +197,7 @@ function algalStrand(ctx, s, rng) {
     grains = [new Path2D(), new Path2D()],
     walls = new Path2D()
   for (let i = 0; i < count; i++) {
-    const phase = i * 0.43 + rng() * 0.4
+    const phase = i * 0.43 + rng() * 0.56
     for (let layer = 0; layer < 2; layer++) {
       const ribbon = ribbons[layer]
       for (let k = 0; k <= 20; k++) {
@@ -200,72 +223,174 @@ function algalStrand(ctx, s, rng) {
     walls.moveTo(x, y - radius(t))
     walls.quadraticCurveTo(x + 0.8, y, x - 0.2, y + radius(t))
   }
-  ctx.strokeStyle = 'rgba(128,143,66,.44)'
-  ctx.lineWidth = width * 0.53
+  ctx.strokeStyle = olive < 0.5 ? 'rgba(159,186,40,.82)' : 'rgba(136,175,53,.78)'
+  ctx.lineWidth = width * 0.68
   ctx.stroke(ribbons[0])
-  ctx.strokeStyle = 'rgba(88,110,45,.66)'
-  ctx.lineWidth = width * 0.65
+  ctx.strokeStyle = olive < 0.5 ? 'rgba(95,132,19,.94)' : 'rgba(76,123,32,.92)'
+  ctx.lineWidth = width * 0.78
   ctx.stroke(ribbons[1])
-  ctx.fillStyle = 'rgba(204,199,103,.64)'
+  ctx.fillStyle = 'rgba(186,190,57,.74)'
   ctx.fill(grains[0])
-  ctx.fillStyle = 'rgba(54,75,26,.54)'
+  ctx.fillStyle = 'rgba(48,83,15,.71)'
   ctx.fill(grains[1])
-  ctx.strokeStyle = 'rgba(72,81,53,.65)'
+  ctx.strokeStyle = 'rgba(46,57,24,.85)'
   ctx.lineWidth = 0.72
   ctx.stroke(walls)
   ctx.restore()
 }
 
+// A chamber follows one actual cross-wall interval. The optical core can
+// withdraw from either end while the outer cellulose wall keeps its shape.
+function branchChamber(path, s, start, end, width, shift, roundness) {
+  const co = s.dx / s.length,
+    si = s.dy / s.length
+  const a = start * s.length,
+    b = end * s.length,
+    mid = (a + b) * 0.5
+  const ra = width * (s.width + (s.tipWidth - s.width) * start)
+  const rb = width * (s.width + (s.tipWidth - s.width) * end)
+  const y1 = s.width * shift,
+    y2 = s.tipWidth * shift * 0.66
+  const cap = Math.min((b - a) * 0.24, (ra + rb) * 0.5 * roundness)
+  const line = (u, v) => path.lineTo(s.x + co * u - si * v, s.y + si * u + co * v)
+  const curve = (u, v, ex, ey) =>
+    path.quadraticCurveTo(
+      s.x + co * u - si * v,
+      s.y + si * u + co * v,
+      s.x + co * ex - si * ey,
+      s.y + si * ex + co * ey,
+    )
+  path.moveTo(s.x + co * (a + cap) - si * (y1 - ra), s.y + si * (a + cap) + co * (y1 - ra))
+  curve(mid, (y1 + y2) * 0.5 - (ra + rb) * 0.55, b - cap, y2 - rb)
+  curve(b, y2 - rb, b, y2 - rb * (1 - roundness))
+  line(b, y2 + rb * (1 - roundness))
+  curve(b, y2 + rb, b - cap, y2 + rb)
+  curve(mid, (y1 + y2) * 0.5 + (ra + rb) * 0.54, a + cap, y1 + ra)
+  curve(a, y1 + ra, a, y1 + ra * (1 - roundness))
+  line(a, y1 - ra * (1 - roundness))
+  curve(a, y1 - ra, a + cap, y1 - ra)
+  path.closePath()
+}
+
+// Trace the two sides of a shoot with one shared normal at each joint.
+// Only the free end has a rounded terminal wall.
+function branchWalls(spans, divisions) {
+  const wall = new Path2D()
+  for (let first = 0; first < spans.length; ) {
+    let last = first
+    while (last + 1 < spans.length) {
+      const a = spans[last],
+        b = spans[last + 1]
+      if (Math.abs(a.x + a.dx - b.x) + Math.abs(a.y + a.dy - b.y) > 1e-6) break
+      last++
+    }
+    const upper = [],
+      lower = []
+    for (let i = first; i <= last + 1; i++) {
+      const a = spans[Math.max(first, i - 1)],
+        b = spans[Math.min(last, i)]
+      const u = a.dx / a.length + b.dx / b.length,
+        v = a.dy / a.length + b.dy / b.length
+      const r = i <= last ? b.width : a.tipWidth,
+        n = r / Math.max(0.01, Math.hypot(u, v))
+      let x = b.x,
+        y = b.y
+      if (i === last + 1) {
+        const t = 1 - Math.min(0.35, (r * 0.76) / a.length)
+        x = a.x + a.dx * t
+        y = a.y + a.dy * t
+      }
+      upper.push({ x: x + v * n, y: y - u * n })
+      lower.push({ x: x - v * n, y: y + u * n })
+      if (i > first && i <= last) {
+        divisions.moveTo(x + v * n, y - u * n)
+        divisions.quadraticCurveTo(x + u * n * 0.18, y + v * n * 0.18, x - v * n, y + u * n)
+      }
+    }
+    wall.moveTo(upper[0].x, upper[0].y)
+    for (let j = 1; j < upper.length; j++) wall.lineTo(upper[j].x, upper[j].y)
+    const end = spans[last],
+      tip = lower[lower.length - 1],
+      top = upper[upper.length - 1]
+    const cap = (Math.min(end.length * 0.35, end.tipWidth * 0.76) * 1.32) / end.length
+    wall.bezierCurveTo(
+      top.x + end.dx * cap,
+      top.y + end.dy * cap,
+      tip.x + end.dx * cap,
+      tip.y + end.dy * cap,
+      tip.x,
+      tip.y,
+    )
+    for (let j = lower.length - 2; j >= 0; j--) wall.lineTo(lower[j].x, lower[j].y)
+    wall.closePath()
+    first = last + 1
+  }
+  return wall
+}
+
 function branchingAlga(ctx, g, rng) {
-  const tissue = new Path2D(),
-    grains = [new Path2D(), new Path2D()]
+  const divisions = new Path2D(),
+    walls = branchWalls(g.spans, divisions),
+    shadow = new Path2D(),
+    granules = new Path2D()
+  const tones = ['#c8d943', '#aec832', '#96b62b', '#769721', '#566f1b']
+  const plastids = tones.map(() => new Path2D()),
+    family = rng()
   for (const s of g.spans) {
-    const { x, y, dx, dy, length, width, tipWidth } = s
-    const co = dx / length,
-      si = dy / length,
-      ex = x + dx,
-      ey = y + dy
-    tissue.moveTo(x + si * width, y - co * width)
-    tissue.quadraticCurveTo(
-      x + dx * 0.46 + si * width * 1.1,
-      y + dy * 0.46 - co * width * 1.1,
-      ex + si * tipWidth,
-      ey - co * tipWidth,
-    )
-    tissue.lineTo(ex - si * tipWidth, ey + co * tipWidth)
-    tissue.quadraticCurveTo(
-      x + dx * 0.46 - si * width * 1.08,
-      y + dy * 0.46 + co * width * 1.08,
-      x - si * width,
-      y + co * width,
-    )
-    tissue.closePath()
-    for (let j = 0; j < 6 + length * width * 0.36; j++) {
-      const t = rng(),
-        breadth = width + (tipWidth - width) * t,
-        py = (rng() - 0.5) * 2 * breadth
-      const size = Math.min(
-        0.29 + rng() * width * 0.37,
-        0.75 * Math.min(t * length, (1 - t) * length, breadth - Math.abs(py)),
-      )
-      const path = grains[Number(rng() > 0.34)],
-        angle = s.angle + rng() * TAU
-      if (size > 0.08)
-        ellipse(path, x + dx * t - si * py, y + dy * t + co * py, size * 1.3, size * 0.72, angle)
+    const withdrawn = rng() < 0.19
+    const start = 0.014 + rng() * (withdrawn ? 0.36 : 0.045)
+    const end = 0.982 - rng() * (withdrawn ? 0.28 : 0.04)
+    const width = 0.75 + rng() * 0.2,
+      shift = (rng() - 0.5) * 0.11
+    const tone = Math.floor((family * 0.29 + rng() * 0.71) * tones.length)
+    const core = plastids[tone]
+    branchChamber(core, s, start, end, width, shift, withdrawn ? 0.89 : 0.51)
+    const co = s.dx / s.length,
+      si = s.dy / s.length
+    if (rng() < 0.42) {
+      const spot = start + (end - start) * (0.23 + rng() * 0.53)
+      for (let j = 0; j < 7; j++) {
+        const u = spot + (rng() - rng()) * (end - start) * 0.19
+        const w = width * (s.width + (s.tipWidth - s.width) * u)
+        const v = w * (rng() - 0.5) * 0.96
+        const r = Math.min(w * (0.23 + 0.32 * rng()), s.length * 0.17)
+        ellipse(shadow, s.x + s.dx * u - si * v, s.y + s.dy * u + co * v, r * 1.23, r * 0.84, s.angle + rng())
+      }
+    }
+    for (let j = 0; j < 5 + s.length * s.width * 0.46; j++) {
+      const t = start + (end - start) * (0.09 + 0.82 * rng())
+      const w = s.width + (s.tipWidth - s.width) * t,
+        v = w * (shift + (rng() - 0.5) * width * 1.53)
+      const px = s.x + s.dx * t - si * v,
+        py = s.y + s.dy * t + co * v
+      const radius = Math.min(w * 0.22, 0.18 + rng() ** 1.8 * w * 0.29)
+      const angle = s.angle + rng() * TAU
+      if (rng() < 0.3) {
+        // Reverse winding leaves a clear lacuna in the chloroplast.
+        core.moveTo(px + radius * Math.cos(angle), py + radius * Math.sin(angle))
+        core.ellipse(px, py, radius, radius * 0.71, angle, 0, -TAU, true)
+      } else ellipse(granules, px, py, radius, radius * 0.74, angle)
     }
   }
-  ctx.fillStyle = 'rgba(132,146,65,.34)'
-  ctx.fill(tissue)
-  ctx.lineWidth = 1.12
-  ctx.strokeStyle = 'rgba(237,238,209,.84)'
-  ctx.stroke(tissue)
-  ctx.lineWidth = 0.61
-  ctx.strokeStyle = 'rgba(73,94,48,.75)'
-  ctx.stroke(tissue)
-  ctx.fillStyle = 'rgba(187,177,73,.56)'
-  ctx.fill(grains[0])
-  ctx.fillStyle = 'rgba(73,107,42,.57)'
-  ctx.fill(grains[1])
+  ctx.fillStyle = 'rgba(157,181,73,.27)'
+  ctx.fill(walls)
+  for (let i = 0; i < tones.length; i++) {
+    ctx.fillStyle = tones[i]
+    ctx.fill(plastids[i])
+  }
+  ctx.fillStyle = 'rgba(52,64,18,.79)'
+  ctx.fill(shadow)
+  ctx.fillStyle = 'rgba(52,79,15,.65)'
+  ctx.fill(granules)
+  ctx.lineWidth = 1.23
+  ctx.strokeStyle = 'rgba(174,184,123,.55)'
+  ctx.stroke(walls)
+  ctx.lineWidth = 0.53
+  ctx.strokeStyle = 'rgba(34,45,24,.82)'
+  ctx.stroke(walls)
+  ctx.lineWidth = 0.53
+  ctx.strokeStyle = 'rgba(52,66,27,.68)'
+  ctx.stroke(divisions)
 }
 
 function leafFragment(ctx, g, rng) {
@@ -273,8 +398,11 @@ function leafFragment(ctx, g, rng) {
   // where they can be painted together without a separate clip for every wall.
   const tissue = [new Path2D(), new Path2D()],
     grains = [new Path2D(), new Path2D()]
+  const neighbours = new Map()
+  for (const pts of g.cells) for (const p of pts) neighbours.set(p, (neighbours.get(p) || 0) + 1)
   for (const pts of g.cells) {
-    const dead = Number(rng() < 0.17),
+    const torn = pts.some((p) => neighbours.get(p) < 4)
+    const dead = Number(rng() < (torn ? 0.28 : 0.055)),
       wall = tissue[dead]
     wall.moveTo(pts[0].x, pts[0].y)
     for (let i = 1; i < 4; i++) wall.lineTo(pts[i].x, pts[i].y)
@@ -298,12 +426,19 @@ function leafFragment(ctx, g, rng) {
       const px = (a.x + (b.x - a.x) * t) * (1 - inset) + cx * inset
       const py = (a.y + (b.y - a.y) * t) * (1 - inset) + cy * inset
       const size = Math.min(0.42 + rng() * 0.77, (inradius * inset) / 1.45)
-      ellipse(grains[dead], px, py, size * 1.45, size * 0.81, rng() * TAU)
+      ellipse(
+        grains[dead],
+        px,
+        py,
+        size * 1.65,
+        size * 0.78,
+        Math.atan2(b.y - a.y, b.x - a.x) + (rng() - 0.5) * 0.78,
+      )
     }
   }
-  ctx.fillStyle = 'rgba(138,156,74,.21)'
+  ctx.fillStyle = 'rgba(158,194,90,.37)'
   ctx.fill(tissue[0])
-  ctx.fillStyle = 'rgba(168,138,78,.21)'
+  ctx.fillStyle = 'rgba(187,133,56,.44)'
   ctx.fill(tissue[1])
   const walls = new Path2D(tissue[0])
   walls.addPath(tissue[1])
@@ -311,11 +446,11 @@ function leafFragment(ctx, g, rng) {
   ctx.strokeStyle = 'rgba(227,231,202,.86)'
   ctx.stroke(walls)
   ctx.lineWidth = 0.62
-  ctx.strokeStyle = 'rgba(81,100,58,.68)'
+  ctx.strokeStyle = 'rgba(64,86,37,.82)'
   ctx.stroke(walls)
-  ctx.fillStyle = 'rgba(80,115,43,.69)'
+  ctx.fillStyle = 'rgba(60,120,32,.90)'
   ctx.fill(grains[0])
-  ctx.fillStyle = 'rgba(145,114,56,.55)'
+  ctx.fillStyle = 'rgba(145,86,25,.78)'
   ctx.fill(grains[1])
 }
 
@@ -326,12 +461,13 @@ function greenColony(ctx, colony, rng) {
   ctx.rotate(angle)
   ctx.beginPath()
   ellipse(ctx, 0, 0, radius * 1.04, radius * aspect)
-  ctx.fillStyle = 'rgba(172,181,134,.11)'
+  ctx.fillStyle = 'rgba(196,212,153,.13)'
   ctx.fill()
   ctx.strokeStyle = 'rgba(123,139,112,.39)'
   ctx.lineWidth = 0.45
   ctx.stroke()
   const outlines = new Path2D(),
+    cups = new Path2D(),
     grains = new Path2D()
   for (let i = 0; i < cells; i++) {
     const a = i * 2.39996 + ((rng() - 0.5) * 0.65) / Math.sqrt(i + 1)
@@ -340,18 +476,35 @@ function greenColony(ctx, colony, rng) {
       py = d * Math.sin(a) * aspect
     const s = radius * Math.sqrt(aspect / cells) * (0.74 + rng() * 0.33)
     ellipse(outlines, px, py, s, s * 0.88, a)
-    for (let k = 0; k < 5; k++) {
+    const dir = a + (rng() - 0.5) * 1.3,
+      dx = s * Math.cos(dir),
+      dy = s * Math.sin(dir)
+    cups.moveTo(px - 0.81 * dx, py - 0.81 * dy)
+    cups.bezierCurveTo(
+      px - 0.75 * dx - 0.91 * dy,
+      py - 0.75 * dy + 0.91 * dx,
+      px + 0.74 * dx - 0.85 * dy,
+      py + 0.74 * dy + 0.85 * dx,
+      px + 0.8 * dx,
+      py + 0.8 * dy,
+    )
+    cups.quadraticCurveTo(px - 0.4 * dy, py + 0.4 * dx, px - 0.81 * dx, py - 0.81 * dy)
+    cups.closePath()
+    ellipse(grains, px + 0.12 * dx - 0.35 * dy, py + 0.12 * dy + 0.35 * dx, s * 0.18, s * 0.16, dir)
+    for (let k = 0; k < 3; k++) {
       const q = rng() * TAU,
         len = rng() * s * 0.66
       ellipse(grains, px + Math.cos(q) * len, py + Math.sin(q) * len, s * 0.31, s * 0.21, q)
     }
   }
-  ctx.fillStyle = 'rgba(109,145,57,.53)'
+  ctx.fillStyle = 'rgba(141,184,66,.66)'
   ctx.fill(outlines)
   ctx.lineWidth = 0.49
-  ctx.strokeStyle = 'rgba(69,96,44,.7)'
+  ctx.strokeStyle = 'rgba(48,89,30,.87)'
   ctx.stroke(outlines)
-  ctx.fillStyle = 'rgba(72,112,39,.67)'
+  ctx.fillStyle = 'rgba(66,128,39,.88)'
+  ctx.fill(cups)
+  ctx.fillStyle = 'rgba(61,108,33,.82)'
   ctx.fill(grains)
   ctx.restore()
 }
@@ -377,21 +530,51 @@ function drawBed(ctx, b, x, y) {
   ctx.restore()
 }
 
-function drawSubstrate(ctx, pond) {
+function outsideFocus(bed) {
+  return bed.phase > TAU * 0.72
+}
+
+function drawSubstrate(ctx, pond, optics) {
   const w = pond.width,
     h = pond.height,
     rng = randomStream(pond.seed ^ 0x54e191)
-  illumination(ctx, pond, rng)
+  const soft = document.createElement('canvas')
+  const density = Math.min(0.82, (ctx.canvas.width / w) * 0.64, (ctx.canvas.height / h) * 0.64)
+  soft.width = Math.max(1, Math.ceil(w * density))
+  soft.height = Math.max(1, Math.ceil(h * density))
+  const distant = soft.getContext('2d', { alpha: false })
+  distant.setTransform(soft.width / w, 0, 0, soft.height / h, 0, 0)
+  distant.fillStyle = '#fff'
+  distant.fillRect(0, 0, w, h)
+  distant.globalCompositeOperation = 'multiply'
+  ctx.save()
+  if (optics) {
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, w, h)
+  } else illumination(ctx, pond, randomStream(pond.seed ^ 0x21be3))
+  ctx.globalCompositeOperation = 'multiply'
   for (let i = 0; i < 345; i++)
-    dust(ctx, rng() * w, rng() * h, 0.5 + rng() ** 3 * 4, 0.035 + rng() ** 2 * 0.25)
+    dust(i % 4 ? distant : ctx, rng() * w, rng() * h, 0.46 + rng() ** 3 * 3.8, 0.032 + rng() ** 2 * 0.24)
   for (let i = 0; i < 17; i++) {
     const x = rng() * w,
       y = rng() * h
-    floc(ctx, x, y, 3 + rng() ** 1.9 * 12, rng)
-    if (i % 3 === 0) diatom(ctx, x + 6, y - 3, 2 + rng() * 6, rng() * TAU, rng, 0.54)
+    floc(i % 4 === 0 ? distant : ctx, x, y, 3 + rng() ** 1.9 * 12, rng)
+    if (i % 3 === 0) diatom(ctx, x + 6, y - 3, 2 + rng() * 6, rng() * TAU, rng, 0.7)
   }
-  for (const b of pond.beds)
-    if (!b.loose) bedImages(b, w, h, 0, 0, w, h, (x, y) => drawBed(ctx, b, x, y))
+  for (const b of pond.beds) {
+    if (b.loose) continue
+    const plane = outsideFocus(b) ? distant : ctx
+    bedImages(b, w, h, 0, 0, w, h, (x, y) => drawBed(plane, b, x, y))
+  }
+  if (optics) {
+    optics.substrate(ctx.canvas)
+    optics.plate.expose(ctx, soft, pond)
+  } else {
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(soft, 0, 0, w, h)
+  }
+  ctx.restore()
+  soft.width = soft.height = 0
 }
 
 function appendages(ctx, c, x, y, pond) {
@@ -428,7 +611,7 @@ function appendages(ctx, c, x, y, pond) {
         ctx.quadraticCurveTo(len * 0.28, y1 + side * tip.r * 0.19, 0, y0 + tip.r * 0.26)
         ctx.fillStyle = 'rgba(170,155,113,.44)'
         ctx.fill()
-        ctx.strokeStyle = 'rgba(68,65,53,.73)'
+        ctx.strokeStyle = 'rgba(62,51,30,.83)'
         ctx.lineWidth = 0.52
         ctx.stroke()
       }
@@ -445,7 +628,7 @@ function appendages(ctx, c, x, y, pond) {
     ctx.strokeStyle = 'rgba(238,238,219,.75)'
     ctx.lineWidth = 1.05
     ctx.stroke()
-    ctx.strokeStyle = 'rgba(83,85,76,.64)'
+    ctx.strokeStyle = 'rgba(83,86,59,.72)'
     ctx.lineWidth = 0.45
     ctx.stroke()
   }
@@ -481,7 +664,7 @@ function appendages(ctx, c, x, y, pond) {
       }
     }
     ctx.lineWidth = 0.38
-    ctx.strokeStyle = 'rgba(69,83,69,.6)'
+    ctx.strokeStyle = 'rgba(65,85,76,.70)'
     ctx.stroke()
   }
   if (c.stalk) {
@@ -507,7 +690,7 @@ function appendages(ctx, c, x, y, pond) {
     ctx.strokeStyle = 'rgba(230,231,207,.8)'
     ctx.lineWidth = 1.7
     ctx.stroke()
-    ctx.strokeStyle = 'rgba(80,89,65,.61)'
+    ctx.strokeStyle = 'rgba(84,91,65,.74)'
     ctx.lineWidth = 0.69
     ctx.stroke()
     const head = c.nodes[0]
@@ -552,6 +735,123 @@ function grainsFor(c) {
   }
   grainPatterns.set(source, groups)
   return groups
+}
+
+// Paint recognisable anatomy on the solved spine when WebGL is unavailable.
+function drawAnatomy2D(ctx, c) {
+  if (c.membrane) return
+  const L = c.length,
+    W = c.width,
+    side = c.genes.markings < 0.5 ? -1 : 1
+  const at = (u, v) => {
+    const t = u * (SPINE - 1),
+      i = Math.min(SPINE - 2, Math.floor(t))
+    const a = c.nodes[i],
+      b = c.nodes[i + 1],
+      dx = b.x - a.x,
+      dy = b.y - a.y
+    const n = (W * v) / Math.max(0.01, Math.hypot(dx, dy))
+    return { x: a.x + (t - i) * dx + dy * n, y: a.y + (t - i) * dy - dx * n, angle: Math.atan2(dy, dx) }
+  }
+  const body = (u, v, rx, ry, tint, tilt = 0) => {
+    const p = at(u, v)
+    ctx.beginPath()
+    ellipse(ctx, p.x, p.y, L * rx, W * ry, p.angle + tilt)
+    ctx.fillStyle = tint
+    ctx.fill()
+  }
+  const canal = (points, tint, width) => {
+    ctx.beginPath()
+    for (let i = 0; i < points.length; i++) {
+      const p = at(points[i][0], points[i][1])
+      if (i) ctx.lineTo(p.x, p.y)
+      else ctx.moveTo(p.x, p.y)
+    }
+    ctx.strokeStyle = tint
+    ctx.lineWidth = width
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.stroke()
+  }
+  if (c.plan.glass) {
+    body(0.43, 0.15, 0.33, 0.13, 'rgba(160,102,20,.75)')
+    body(0.6, -0.15, 0.31, 0.14, 'rgba(142,88,18,.76)')
+    canal(
+      [
+        [0.08, 0],
+        [0.38, 0.027],
+        [0.65, -0.024],
+        [0.92, 0],
+      ],
+      'rgba(238,229,176,.82)',
+      0.57,
+    )
+    for (let i = 0; i < 16; i++) {
+      const u = 0.1 + i * 0.052,
+        v = 0.36 * Math.sin(Math.PI * u)
+      canal(
+        [
+          [u, -v],
+          [u + 0.009, -0.04],
+          [u + 0.002, v],
+        ],
+        'rgba(81,65,33,.37)',
+        0.4,
+      )
+    }
+  } else if (c.plan.green) {
+    for (const u of [0.26, 0.74]) {
+      body(u, 0, 0.205, 0.33, 'rgba(107,155,37,.73)')
+      for (const v of [-0.18, 0.13]) body(u + v * 0.23, v, 0.146, 0.074, 'rgba(79,114,23,.66)', v * 2.4)
+      body(u + 0.024 * side, 0.027 * side, 0.037, 0.061, 'rgba(89,95,37,.65)')
+    }
+  } else if (c.plan.flag) {
+    const tint = c.genes.light > 0.57 ? 'rgba(76,134,29,.77)' : 'rgba(154,126,56,.62)'
+    body(0.35, 0.17, 0.24, 0.102, tint, 0.15)
+    body(0.6, -0.13, 0.23, 0.12, tint, -0.16)
+    body(0.74, 0.11, 0.12, 0.08, tint)
+    if (c.genes.light > 0.48) body(0.83, 0.14 * side, 0.037, 0.065, 'rgba(148,58,18,.84)')
+  } else if (c.plan.slipper) {
+    body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(126,127,102,.42)', -0.13)
+    for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)')
+    canal(
+      [
+        [0.15, 0.3 * side],
+        [0.26, 0.22 * side],
+        [0.42, 0.1 * side],
+      ],
+      'rgba(101,110,83,.55)',
+      0.67,
+    )
+  } else if (c.plan.bell) {
+    body(0.55, -0.07 * side, 0.21, 0.18, 'rgba(161,125,70,.50)')
+    canal(
+      [
+        [0.08, 0.31 * side],
+        [0.11, 0.15 * side],
+        [0.35, 0.016 * side],
+      ],
+      'rgba(100,104,77,.63)',
+      0.64,
+    )
+    canal(
+      [
+        [0.12, -0.34],
+        [0.1, 0],
+        [0.12, 0.34],
+      ],
+      'rgba(89,100,83,.59)',
+      0.59,
+    )
+  } else if (c.plan.worm) {
+    const gut = []
+    for (let i = 1; i < SPINE - 1; i++) gut.push([i / (SPINE - 1), 0.05 * Math.sin(i * 0.8 + c.phase)])
+    canal(gut, 'rgba(147,102,49,.66)', 0.098 * W + 0.42)
+    body(0.155, 0, 0.07, 0.095, 'rgba(164,159,127,.46)')
+  } else if (c.plan.bear) {
+    for (let i = 0; i < 5; i++)
+      body(0.28 + i * 0.102, 0.05 * Math.sin(c.phase + i * 1.6), 0.096, 0.142, 'rgba(139,89,34,.51)')
+  }
 }
 
 // The same deforming capsule hull is used when WebGL is unavailable.
@@ -606,11 +906,12 @@ function drawTissue2D(ctx, c, x, y) {
   ctx.clip(hull)
   const tone = ctx.createLinearGradient(0, -c.width * 0.53, 0, c.width * 0.56)
   tone.addColorStop(0, 'rgba(241,240,218,.66)')
-  tone.addColorStop(0.28, 'rgba(112,116,89,.29)')
-  tone.addColorStop(0.72, 'rgba(139,131,104,.46)')
-  tone.addColorStop(1, 'rgba(71,81,69,.57)')
+  tone.addColorStop(0.28, 'rgba(166,177,151,.22)')
+  tone.addColorStop(0.72, 'rgba(154,156,129,.28)')
+  tone.addColorStop(1, 'rgba(77,90,77,.42)')
   ctx.fillStyle = tone
   ctx.fillRect(-c.length, -c.length, c.length * 2, c.length * 2)
+  drawAnatomy2D(ctx, c)
   const groups = grainsFor(c)
   for (let k = 0; k < groups.length; k++) {
     ctx.beginPath()
@@ -638,17 +939,19 @@ function drawTissue2D(ctx, c, x, y) {
       )
     }
     ctx.fillStyle = k
-      ? c.genes.light > 0.55
-        ? 'rgba(97,109,45,.67)'
-        : 'rgba(139,107,59,.62)'
-      : 'rgba(117,116,96,.33)'
+      ? c.plan.glass
+        ? 'rgba(150,95,26,.56)'
+        : c.genes.light > 0.55
+        ? 'rgba(83,121,33,.58)'
+        : 'rgba(133,104,62,.47)'
+      : 'rgba(107,113,92,.35)'
     ctx.fill()
   }
   if (c.membrane)
     for (const g of c.membrane.grains) {
       ctx.beginPath()
       ellipse(ctx, g.x, g.y, g.radius * 1.06, g.radius * 0.94)
-      ctx.fillStyle = g.tint < -0.28 ? 'rgba(219,224,207,.50)' : 'rgba(114,108,64,.64)'
+      ctx.fillStyle = g.tint < -0.28 ? 'rgba(226,235,219,.50)' : 'rgba(125,102,54,.66)'
       ctx.fill()
       ctx.lineWidth = 0.45
       ctx.strokeStyle = 'rgba(78,83,65,.44)'
@@ -678,12 +981,13 @@ function drawLooseBed(ctx, b, x, y) {
   let cached = looseArtwork.get(source)
   if (!cached) {
     const { left, right, top, bottom } = b.shape,
-      ratio = 2.5
+      ratio = outsideFocus(b) ? 0.58 : 2.5
     const canvas = document.createElement('canvas')
     canvas.width = Math.ceil((right - left) * ratio)
     canvas.height = Math.ceil((bottom - top) * ratio)
     const local = canvas.getContext('2d')
     local.setTransform(ratio, 0, 0, ratio, -left * ratio, -top * ratio)
+    local.globalCompositeOperation = 'multiply'
     drawBed(local, { ...b, angle: 0 }, 0, 0)
     cached = { canvas, left, top, width: canvas.width / ratio, height: canvas.height / ratio }
     looseArtwork.set(source, cached)
@@ -704,7 +1008,7 @@ function drawSuspension2D(ctx, pond) {
         const r = Math.sqrt(b.value) * 0.65
         ellipse(ctx, b.x, b.y, r * b.aspect, r, b.angle)
       }
-      ctx.fillStyle = ['rgba(111,114,93,.22)', 'rgba(89,94,72,.37)', 'rgba(70,79,65,.50)'][plane]
+      ctx.fillStyle = ['rgba(119,132,103,.24)', 'rgba(83,100,75,.43)', 'rgba(64,85,63,.58)'][plane]
       ctx.fill()
       ctx.lineWidth = 0.32
       ctx.strokeStyle = 'rgba(235,237,219,.56)'
@@ -741,8 +1045,8 @@ function drawSuspension2D(ctx, pond) {
     ctx.beginPath()
     ellipse(ctx, f.x, f.y, s * 1.18, s * 0.69, f.angle)
     ctx.fillStyle = f.detritus
-      ? 'rgba(120,92,53,.73)'
-      : 'rgba(' + Math.round(105 + 35 * f.chemistry) + ',124,66,.7)'
+      ? 'rgba(125,78,32,.78)'
+      : 'rgba(' + Math.round(105 + 35 * f.chemistry) + ',135,48,.72)'
     ctx.fill()
     ctx.strokeStyle = 'rgba(219,226,190,.72)'
     ctx.lineWidth = 0.43
@@ -754,8 +1058,7 @@ function drawSlide(ctx, pond, gpu) {
   const w = pond.width,
     h = pond.height
   ctx.clearRect(0, 0, w, h)
-  for (const b of pond.beds)
-    if (b.loose) bedImages(b, w, h, 0, 0, w, h, (x, y) => drawLooseBed(ctx, b, x, y))
+  for (const b of pond.beds) if (b.loose) bedImages(b, w, h, 0, 0, w, h, (x, y) => drawLooseBed(ctx, b, x, y))
   if (!gpu) drawSuspension2D(ctx, pond)
   if (!gpu)
     for (const c of pond.remnants) {
