@@ -91,7 +91,12 @@ void main(){
   float focus=smoothstep(.62,1.,life.w);
   float aa=clamp(fwidth(d),.25,2.5)+.30*focus;
   float chamber=pow(depthSum,1./6.);
-  float shell=exp(-abs(d+.10)/(.23+aa*.23+focus*.21));
+  // A narrow dark boundary and displaced return of light resolve transparent
+  // walls. Integrate their widths over a display pixel at low magnification.
+  float wall=(anatomy.w==AMOEBA?.30:anatomy.w==DIATOM?.40:.35)+min(.29,.006*anatomy.y);
+  float spread=sqrt(wall*wall+.30*aa*aa);
+  float edgeDist=(d+.16*spread)/spread;
+  float shell=exp(-.5*edgeDist*edgeDist);
   // Broad, lobed cells carry a continuous planar cytoplasm through all
   // pseudopods. Its coordinates stay defined even away from the axial spine.
   vec2 uv=(anatomy.w==AMOEBA||anatomy.w==BEAR) ? vec2(anatomy.x*.5-local.x,local.y) : material/max(weights,.00001);
@@ -118,19 +123,24 @@ void main(){
   // Derivatives above need neighbouring fragments. Only surviving tissue
   // pixels need the nine-cell inclusion search and pigment detail below.
   vec2 cell=m/(1.8+.81*anatomy.z), id=floor(cell), f=fract(cell)-.5;
-  float inclusion=2.,darkCore=0.;
+  float inclusion=2.,darkCore=0.,facet=0.;
   for(int ix=-1;ix<=1;ix++) for(int iy=-1;iy<=1;iy++){
     vec2 n=vec2(ix,iy), tile=id+n;
     vec2 center=n+(vec2(hash(tile+7.3),hash(tile+15.1))-.5)*.86;
     float size=.045+.39*pow(hash(tile+91.7),2.7);
     vec2 v=(f-center)*vec2(.91,1.15);
     float dist=length(v)-size;
-    if(dist<inclusion){inclusion=dist;darkCore=hash(tile+38.2);}
+    if(dist<inclusion){
+      inclusion=dist;darkCore=hash(tile+38.2);
+      facet=dot(v,vec2(-.72,-.69))/max(length(v),.001);
+    }
   }
   float inside=1.-smoothstep(-aa,aa,d);
   float lenses=exp(-14.*abs(inclusion))*chamber;
   float core=(1.-smoothstep(-.09,.04,inclusion))*chamber;
-  vec3 medium=texture(slide,screenUV+clamp(slope*12.,vec2(-3.),vec2(3.))/viewSize).rgb;
+  float curvedWall=inside*exp(-abs(d+wall)/max(1.,anatomy.y*.13));
+  vec2 bend=slope*16.-outward*curvedWall*(.65+min(2.8,anatomy.y*.055));
+  vec3 medium=texture(slide,screenUV+clamp(bend,vec2(-5.),vec2(5.))/viewSize).rgb;
   // Unstained tissue transmits most of the field. Optical depth accumulates
   // locally in pigment, digestive contents, or the mineral valve.
   float depth=clamp(chamber,0.,1.3);
@@ -139,6 +149,7 @@ void main(){
   float load=clamp(life.y,.50,1.37);
   vec3 tau=vec3(.026,.032,.040)*(.60+.70*sediment);
   float textureStrength=.68;
+  float foodVacuole=0.;
   // The anatomy is fixed in the body's own coordinates. Short-range
   // variations break up plastid margins and pigment without shifting the hull.
   vec2 tissueWarp=vec2(slow-.5,fine*.6+slow*.4-.5);
@@ -149,12 +160,10 @@ void main(){
     float transverse=q.y-vein;
     float leftPlate=organ(vec2(q.x,transverse-.045*sin(q.x*9.)),vec2(.43,.15),vec2(.36,.14));
     float rightPlate=organ(vec2(q.x,transverse+.04*sin(q.x*12.+2.)),vec2(.58,-.15),vec2(.34,.15));
-    float gold=smoothstep(.30,.73,grain+.28*(slow-.5));
-    vec3 fucoxanthin=mix(vec3(.12,.48,1.95),vec3(.72,1.79,3.54),gold);
-    tau+=vec3(.030,.086,.24)+fucoxanthin*(leftPlate+rightPlate)*packing;
+    tau+=vec3(.085,.14,.35)+vec3(.43,.99,2.13)*(leftPlate+rightPlate)*packing;
     float axialLine=across-vein*anatomy.y;
     float ribs=pow(.5+.5*cos(uv.x*4.3+.57*abs(axialLine)),3.);
-    tau+=vec3(.23,.28,.34)*ribs*smoothstep(.22,1.2,abs(axialLine));
+    tau+=vec3(.20,.24,.26)*ribs*smoothstep(.22,1.2,abs(axialLine));
     tau*=1.-.51*exp(-2.4*abs(axialLine));
     textureStrength=.20;
   }else if(anatomy.w==DESMID){
@@ -166,11 +175,9 @@ void main(){
     float waist=smoothstep(.014,.091,abs(q.x-.5));
     float plastid=waist*(1.-smoothstep(margin-.22,margin+.10,radial));
     float furrow=folds*smoothstep(.19,.65,radial);
-    float foldsInLight=smoothstep(.43,.71,grain+.16*folds);
-    vec3 chlorophyll=mix(vec3(.53,.14,2.43),vec3(1.53,.62,3.82),foldsInLight);
-    tau+=plastid*(chlorophyll+vec3(.41,.58,.41)*furrow)*(.58+.65*packing);
+    tau+=plastid*(vec3(.85,.40,2.0)+vec3(.46,.52,.63)*furrow)*(.54+.62*packing);
     float pyrenoid=organ(p,vec2(halfCenter+.031*side,.032*side),vec2(.037,.063));
-    tau+=vec3(.59,.69,.37)*pyrenoid;
+    tau+=vec3(.27,.33,.25)*pyrenoid;
     textureStrength=.38;
   }else if(anatomy.w==FLAGELLATE){
     vec2 bent=q+vec2(0.,.082*sin(10.*q.x+4.*markings));
@@ -178,10 +185,9 @@ void main(){
       +.70*organ(q,vec2(.72,.10),vec2(.13,.10));
     float photo=smoothstep(.33,.82,anatomy.z);
     float clearings=smoothstep(.54,.78,fine+.21*(slow-.5));
-    vec3 plastid=mix(vec3(.20,.61,1.46),vec3(1.14,.32,2.95),photo);
-    tau+=plastid*plates*packing*(1.-.63*clearings);
+    tau+=mix(vec3(.21,.36,.53),vec3(.76,.39,1.85),photo)*plates*packing*(1.-.51*clearings);
     float stigma=organ(q,vec2(.81+.045*markings,.14*side),vec2(.038,.064));
-    tau+=vec3(.19,2.36,3.16)*photo*stigma;
+    tau+=vec3(.30,1.77,2.02)*photo*stigma;
     textureStrength=.43;
   }else if(anatomy.w==CILIATE){
     float groove=(p.y-side*(.29-.73*(p.x-.17)))*anatomy.y;
@@ -193,19 +199,12 @@ void main(){
     // The pellicle carries rows of basal bodies toward the oral groove.
     float rows=pow(.5+.5*cos(uv.y*2.65+.55*sin(axial*8.+markings)),5.);
     float pellicle=rows*(.35+.65*pow(.5+.5*cos(uv.x*3.45),3.))*smoothstep(.12,.39,abs(p.y));
-    // Food vacuoles lie within the granular interior, behind the clear cortex.
-    vec3 contents=fract(life.x*vec3(.618034,.414214,.732051));
-    float frontLoad=organ(q,vec2(.27+.14*contents.x,(.09+.12*contents.y)*side),
-      vec2(.040+.045*contents.z,.061+.060*contents.y));
-    float rearLoad=organ(q,vec2(.62+.12*contents.y,(contents.x-.5)*.43),
-      vec2(.046+.042*contents.y,.074+.052*contents.z));
-    vec3 ochre=vec3(.31,.91,1.88),olive=vec3(.88,.48,2.15);
-    vec3 ingesta=frontLoad*mix(ochre,olive,contents.y)*smoothstep(.08,.78,contents.z)
-      +rearLoad*mix(ochre,olive,contents.z)*smoothstep(.12,.84,contents.x);
-    tau+=vec3(.12,.065,.033)*sediment+vec3(.37,.49,.27)*endoplasm*load;
-    tau+=ingesta*(.29+.94*packing)*load;
-    tau+=vec3(.26,.49,.28)*nucleus*(.65+.68*grain)+vec3(.14,.17,.13)*pellicle;
+    tau+=vec3(.070,.037,.016)*sediment+vec3(.24,.32,.28)*endoplasm*load;
+    tau+=vec3(.20,.28,.17)*nucleus*(.69+.52*grain)+vec3(.090,.083,.066)*pellicle;
     tau*=1.-.77*min(1.,oral+vacuoles);
+    // Unstained inclusions refract light around the clear vacuoles.
+    tau+=vec3(.20)*4.*vacuoles*(1.-vacuoles)+vec3(.11)*pellicle;
+    foodVacuole=gut*sediment*load*(1.-min(1.,vacuoles+oral));
     tau+=vec3(.20,.24,.24)*exp(-4.3*abs(groove-1.05))*smoothstep(.14,.25,axial)*(1.-smoothstep(.40,.51,axial));
   }else if(anatomy.w==BELL){
     float cup=1.-smoothstep(.16,.55,axial);
@@ -214,47 +213,44 @@ void main(){
     float basal=organ(q,vec2(.53,-side*.08),vec2(.28,.26));
     float band=(p.y-side*(.11-.22*sin(6.4*p.x)))*anatomy.y;
     float nucleus=exp(-band*band*.42)*smoothstep(.30,.41,axial)*(1.-smoothstep(.58,.73,axial));
-    float packets=smoothstep(.32,.76,slow*.45+grain*.65);
-    tau+=mix(vec3(.14,.48,1.06),vec3(.58,1.23,2.30),packets)*basal*(.39+1.24*sediment)*load;
-    tau+=vec3(.21,.33,.20)*nucleus+vec3(.35,.43,.32)*(lip+cup*exp(-2.8*abs(funnel-1.15)));
+    tau+=vec3(.22,.48,.78)*basal*(.28+1.05*sediment)*load+vec3(.16,.18,.13)*nucleus;
+    tau+=vec3(.27,.30,.25)*(lip+cup*exp(-2.8*abs(funnel-1.15)));
     tau*=1.-.70*cup*exp(-funnel*funnel*.81);
+    tau+=vec3(.14)*(lip+cup*exp(-2.8*abs(funnel-1.15)));
   }else if(anatomy.w==WORM){
     float tract=(across-.065*anatomy.y*sin(axial*8.+life.x))/(.42+.068*anatomy.y);
-    float midgut=exp(-tract*tract*.68)*smoothstep(.07,.28,axial)*(1.-smoothstep(.74,.96,axial));
-    float lumen=1.-.43*exp(-tract*tract*8.);
-    float bolus=smoothstep(.28,.76,grain+.24*(slow-.5));
-    vec3 digesta=mix(vec3(.24,.68,1.89),vec3(.78,1.59,2.80),bolus);
-    tau+=digesta*midgut*lumen*(.46+1.32*sediment)*load;
+    float midgut=exp(-tract*tract)*smoothstep(.07,.28,axial)*(1.-smoothstep(.74,.96,axial));
+    float lumen=1.-.34*exp(-tract*tract*8.);
+    tau+=vec3(.46,.86,1.40)*midgut*lumen*(.26+1.29*sediment)*load;
     float muscles=exp(-abs(abs(p.y)-.28)*anatomy.y*1.9);
-    tau+=vec3(.062,.070,.055)*muscles*smoothstep(.08,.23,axial)*(1.-smoothstep(.76,.97,axial));
+    tau+=(vec3(.062,.070,.055)+vec3(.09))*muscles*smoothstep(.08,.23,axial)*(1.-smoothstep(.76,.97,axial));
     float pharynx=organ(q,vec2(.165,0.),vec2(.095,.102));
-    tau+=vec3(.12,.29,.43)*pharynx;
+    tau+=vec3(.14,.18,.19)*pharynx;
     tau+=vec3(.035)*(.5+.5*cos(uv.x*3.8))*smoothstep(.24,.42,abs(p.y));
     textureStrength=.25;
   }else if(anatomy.w==BEAR){
     float grains=smoothstep(.35,.76,slow*.55+grain*.63);
     float gutWall=.68+.32*cos(axial*29.6+slow*1.9+1.6*markings);
-    float foregut=smoothstep(.13,.31,axial)*(1.-smoothstep(.37,.56,axial));
-    vec3 meal=mix(vec3(.27,.66,1.66),vec3(.71,1.67,3.32),grains);
-    meal=mix(meal,vec3(1.12,.67,2.51),.77*foregut*smoothstep(.40,.75,slow+.18*markings));
-    tau+=meal*gut*(.47+1.13*grains)*(.69+.45*gutWall)*load;
-    tau+=vec3(.046,.11,.18)*sediment*(.35+.65*gutWall);
+    tau+=vec3(.62,1.23,2.12)*gut*(.23+grains*.91)*(.69+.37*gutWall)*load;
     textureStrength=.61;
   }else if(anatomy.w==AMOEBA){
-    float dense=smoothstep(.44,.76,slow*.62+fine*.38);
-    tau+=mix(vec3(.083,.16,.23),vec3(.49,.39,.75),dense)*gut*(.48+sediment);
-    tau+=vec3(.070,.094,.056)*packing*grain;
+    tau+=vec3(.11,.115,.148)*gut*(.22+sediment)+vec3(.065,.077,.054)*packing*grain;
     textureStrength=.58;
   }
   vec3 col=medium*exp(-depth*tau);
-  col-=textureStrength*(1.-.32*focus)*(vec3(.16,.145,.12)*lenses+vec3(.058,.056,.048)*core*darkCore);
+  if(foodVacuole>0.){
+    // The original slide's ochre/olive food pigment varies by lineage.
+    vec3 food=mix(vec3(.45,.30,.137),vec3(.31,.40,.13),smoothstep(.21,.78,anatomy.z));
+    col=mix(col,food,clamp(.63*chamber*foodVacuole,0.,.70));
+  }
+  col-=textureStrength*(1.-.25*focus)*vec3(lenses*(.20-.13*facet)+.095*core*darkCore);
   if(anatomy.w==BEAR){
     // Transparent cuticle, four trunk folds and a narrow buccal tube
     // leading into a muscular pharyngeal bulb.
     float trunk=1.-smoothstep(.30,.53,abs(across)/anatomy.y);
     float collar=pow(.5+.5*cos((axial-.045)*25.76+.44*across/anatomy.y),13.);
     float flank=smoothstep(.08,.29,abs(p.y));
-    col-=vec3(.070,.065,.054)*collar*chamber*trunk*(.68+.87*flank);
+    col-=vec3(.13,.128,.12)*collar*chamber*trunk*(.68+.87*flank);
     float tube=across/(.42+.006*anatomy.x);
     float channel=exp(-tube*tube);
     float front=1.-smoothstep(.125,.22,axial);
@@ -280,7 +276,7 @@ void main(){
       float a=1.-smoothstep(r-aa*.43,r+aa*.43,distance);
       float rim=exp(-abs(distance-r)*2.8/max(.45,aa))*.31;
       float thickness=sqrt(max(0.,1.-dot(q,q)/max(.01,r*r)));
-      vec3 inclusionDepth=mix(vec3(.36,1.14,2.42),vec3(1.18,.57,2.28),smoothstep(-.12,.52,g.w));
+      vec3 inclusionDepth=mix(vec3(.56,.86,1.46),vec3(.76,.66,1.12),.5+.5*g.w);
       vec3 pigment=g.w<-.28?medium*1.012:medium*exp(-thickness*inclusionDepth*(.65+.64*fine));
       col=mix(col,pigment,a*(g.w<-.28?.68:.85));
       col-=vec3(.24,.23,.205)*rim;
@@ -291,10 +287,12 @@ void main(){
   float meal=feedingSite.z*exp(-dot(local-feedingSite.xy,local-feedingSite.xy)/max(1.5,anatomy.y*.6));
   col=mix(col,vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
   col+=textureStrength*(vec3(.12)*core*(1.-darkCore)+vec3((grain-.51)*.19*chamber));
-  col+=vec3(clamp(dot(slope,vec2(-1.7,1.04)),-.19,.19))*.54;
-  col-=shell*vec3(.39,.40,.36);
-  col+=oblique*shell*vec3(.14,.14,.13)+exp(-abs(d-.79)/(.35+aa*.24))*vec3(.11,.12,.112);
-  col+=vec3(.012,-.002,-.012)*oblique*shell;
+  col+=vec3(clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24))*.75;
+  col*=1.-shell*(.62-.17*oblique);
+  float inner=(d+2.15*spread)/(spread+.18);
+  float outer=(d-1.65*spread)/(spread+.12);
+  float glint=exp(-.5*inner*inner)*(.19+.12*oblique)+exp(-.5*outer*outer)*(.16-.09*oblique);
+  col+=(1.-col)*glint;
   float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
   // Factor the observed colour into a translucent layer over the original field.
   // This lets a loose strand or another cell show through an unpigmented lobe.

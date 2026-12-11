@@ -1038,12 +1038,17 @@ function drawAnatomy2D(ctx, c) {
     const n = (W * v) / Math.max(0.01, Math.hypot(dx, dy))
     return { x: a.x + (t - i) * dx + dy * n, y: a.y + (t - i) * dy - dx * n, angle: Math.atan2(dy, dx) }
   }
-  const body = (u, v, rx, ry, tint, tilt = 0) => {
+  const body = (u, v, rx, ry, tint, tilt = 0, rim = false) => {
     const p = at(u, v)
     ctx.beginPath()
     ellipse(ctx, p.x, p.y, L * rx, W * ry, p.angle + tilt)
     ctx.fillStyle = tint
     ctx.fill()
+    if (rim) {
+      ctx.lineWidth = 0.46
+      ctx.strokeStyle = 'rgba(57,61,57,.67)'
+      ctx.stroke()
+    }
   }
   const canal = (points, tint, width) => {
     ctx.beginPath()
@@ -1059,8 +1064,8 @@ function drawAnatomy2D(ctx, c) {
     ctx.stroke()
   }
   if (c.plan.glass) {
-    body(0.43, 0.15, 0.33, 0.13, 'rgba(183,112,11,.87)')
-    body(0.6, -0.15, 0.31, 0.14, 'rgba(132,71,11,.86)')
+    body(0.43, 0.15, 0.33, 0.13, 'rgba(160,102,20,.75)')
+    body(0.6, -0.15, 0.31, 0.14, 'rgba(142,88,18,.76)')
     canal(
       [
         [0.08, 0],
@@ -1086,37 +1091,19 @@ function drawAnatomy2D(ctx, c) {
     }
   } else if (c.plan.green) {
     for (const u of [0.26, 0.74]) {
-      body(u, 0, 0.205, 0.33, 'rgba(107,168,27,.85)')
-      for (const v of [-0.18, 0.13]) body(u + v * 0.23, v, 0.146, 0.074, 'rgba(53,99,14,.76)', v * 2.4)
+      body(u, 0, 0.205, 0.33, 'rgba(107,155,37,.73)')
+      for (const v of [-0.18, 0.13]) body(u + v * 0.23, v, 0.146, 0.074, 'rgba(79,114,23,.66)', v * 2.4)
       body(u + 0.024 * side, 0.027 * side, 0.037, 0.061, 'rgba(89,95,37,.65)')
     }
   } else if (c.plan.flag) {
-    const tint = c.genes.light > 0.57 ? 'rgba(64,142,16,.86)' : 'rgba(168,117,32,.76)'
+    const tint = c.genes.light > 0.57 ? 'rgba(76,134,29,.77)' : 'rgba(154,126,56,.62)'
     body(0.35, 0.17, 0.24, 0.102, tint, 0.15)
     body(0.6, -0.13, 0.23, 0.12, tint, -0.16)
     body(0.74, 0.11, 0.12, 0.08, tint)
-    if (c.genes.light > 0.48) body(0.83, 0.14 * side, 0.037, 0.065, 'rgba(174,46,12,.94)')
+    if (c.genes.light > 0.48) body(0.83, 0.14 * side, 0.037, 0.065, 'rgba(148,58,18,.84)')
   } else if (c.plan.slipper) {
-    const id = c.pattern % 1349
-    const a = (id * 0.618034) % 1,
-      b = (id * 0.414214) % 1,
-      d = (id * 0.732051) % 1
-    body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(120,97,120,.56)', -0.13)
-    body(
-      0.27 + 0.14 * a,
-      (0.09 + 0.12 * b) * side,
-      0.04 + 0.045 * d,
-      0.061 + 0.06 * b,
-      'rgba(130,98,28,' + 0.76 * d + ')',
-    )
-    body(
-      0.62 + 0.12 * b,
-      (a - 0.5) * 0.43,
-      0.046 + 0.042 * b,
-      0.074 + 0.052 * d,
-      'rgba(95,121,32,' + 0.73 * a + ')',
-    )
-    for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)')
+    body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(126,127,102,.42)', -0.13)
+    for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)', 0, true)
     canal(
       [
         [0.15, 0.3 * side],
@@ -1127,7 +1114,7 @@ function drawAnatomy2D(ctx, c) {
       0.67,
     )
   } else if (c.plan.bell) {
-    body(0.55, -0.07 * side, 0.24, 0.2, 'rgba(162,98,25,.70)')
+    body(0.55, -0.07 * side, 0.21, 0.18, 'rgba(161,125,70,.50)')
     canal(
       [
         [0.08, 0.31 * side],
@@ -1149,19 +1136,53 @@ function drawAnatomy2D(ctx, c) {
   } else if (c.plan.worm) {
     const gut = []
     for (let i = 1; i < SPINE - 1; i++) gut.push([i / (SPINE - 1), 0.05 * Math.sin(i * 0.8 + c.phase)])
-    canal(gut, 'rgba(153,83,20,.81)', 0.15 * W + 0.42)
-    canal(gut, 'rgba(213,159,73,.56)', 0.03 * W + 0.32)
-    body(0.155, 0, 0.07, 0.095, 'rgba(155,139,98,.57)')
+    canal(gut, 'rgba(147,102,49,.66)', 0.098 * W + 0.42)
+    body(0.155, 0, 0.07, 0.095, 'rgba(164,159,127,.46)')
   } else if (c.plan.bear) {
     for (let i = 0; i < 5; i++)
-      body(
-        0.28 + i * 0.102,
-        0.05 * Math.sin(c.phase + i * 1.6),
-        0.099,
-        0.157,
-        i < 2 ? 'rgba(119,112,34,.68)' : 'rgba(148,73,19,.70)',
-      )
+      body(0.28 + i * 0.102, 0.05 * Math.sin(c.phase + i * 1.6), 0.096, 0.142, 'rgba(139,89,34,.51)')
   }
+}
+
+let tissueRimCanvas
+function drawRim2D(ctx, c, hull) {
+  const transform = ctx.getTransform(),
+    scale = Math.hypot(transform.a, transform.b)
+  let left = Infinity,
+    top = Infinity,
+    right = -Infinity,
+    bottom = -Infinity
+  for (let i = 0; i < c.nodeCount; i++) {
+    const n = c.nodes[i],
+      r = n.r + 3
+    left = Math.min(left, n.x - r)
+    right = Math.max(right, n.x + r)
+    top = Math.min(top, n.y - r)
+    bottom = Math.max(bottom, n.y + r)
+  }
+  const w = Math.max(1, Math.ceil((right - left) * scale)),
+    h = Math.max(1, Math.ceil((bottom - top) * scale))
+  tissueRimCanvas ||= document.createElement('canvas')
+  if (w > tissueRimCanvas.width) tissueRimCanvas.width = Math.ceil(w / 32) * 32
+  if (h > tissueRimCanvas.height) tissueRimCanvas.height = Math.ceil(h / 32) * 32
+  const mask = tissueRimCanvas.getContext('2d')
+  mask.resetTransform()
+  mask.clearRect(0, 0, w, h)
+  mask.setTransform(scale, 0, 0, scale, -left * scale, -top * scale)
+  mask.globalCompositeOperation = 'source-over'
+  mask.strokeStyle = 'rgba(44,49,45,.81)'
+  mask.lineWidth = 0.9 + Math.min(0.66, c.width * 0.014) + 0.5 / scale
+  mask.shadowColor = 'rgba(249,250,235,.8)'
+  mask.shadowBlur = 0.42 * scale
+  mask.shadowOffsetX = -0.6 * scale
+  mask.shadowOffsetY = -0.4 * scale
+  mask.stroke(hull)
+  // Remove the whole filled silhouette, including seams between joined capsules.
+  mask.shadowColor = 'transparent'
+  mask.globalCompositeOperation = 'destination-out'
+  mask.fillStyle = '#000'
+  mask.fill(hull)
+  ctx.drawImage(tissueRimCanvas, 0, 0, w, h, left, top, w / scale, h / scale)
 }
 
 // The same deforming capsule hull is used when WebGL is unavailable.
@@ -1212,13 +1233,14 @@ function drawTissue2D(ctx, c, x, y) {
       hull.lineTo(a.x + nx * a.r, a.y + ny * a.r)
       hull.closePath()
     }
+  drawRim2D(ctx, c, hull)
   ctx.save()
   ctx.clip(hull)
   const tone = ctx.createLinearGradient(0, -c.width * 0.53, 0, c.width * 0.56)
-  tone.addColorStop(0, 'rgba(241,240,218,.66)')
-  tone.addColorStop(0.28, 'rgba(166,177,151,.22)')
-  tone.addColorStop(0.72, 'rgba(154,156,129,.28)')
-  tone.addColorStop(1, 'rgba(77,90,77,.42)')
+  tone.addColorStop(0, 'rgba(237,240,229,.48)')
+  tone.addColorStop(0.28, 'rgba(143,150,140,.29)')
+  tone.addColorStop(0.72, 'rgba(128,136,126,.33)')
+  tone.addColorStop(1, 'rgba(65,72,65,.48)')
   ctx.fillStyle = tone
   ctx.fillRect(-c.length, -c.length, c.length * 2, c.length * 2)
   drawAnatomy2D(ctx, c)
@@ -1261,15 +1283,10 @@ function drawTissue2D(ctx, c, x, y) {
     for (const g of c.membrane.grains) {
       ctx.beginPath()
       ellipse(ctx, g.x, g.y, g.radius * 1.06, g.radius * 0.94)
-      ctx.fillStyle =
-        g.tint < -0.28
-          ? 'rgba(226,235,219,.50)'
-          : g.tint < 0.2
-          ? 'rgba(161,91,18,.80)'
-          : 'rgba(85,116,29,.78)'
+      ctx.fillStyle = g.tint < -0.28 ? 'rgba(226,235,219,.50)' : 'rgba(125,102,54,.66)'
       ctx.fill()
       ctx.lineWidth = 0.45
-      ctx.strokeStyle = 'rgba(78,83,65,.44)'
+      ctx.strokeStyle = 'rgba(58,65,59,.65)'
       ctx.stroke()
     }
   if (c.plan.bear) {
