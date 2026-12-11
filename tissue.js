@@ -67,7 +67,7 @@ void wormSpan(vec3 a,vec3 b,vec3 m0,vec3 m1,vec2 p,inout float t,out vec2 v,out 
   r=max(0.,center.z);
 }
 void main(){
-  float d=10000., depthSum=0., weights=0.;
+  float d=10000., filamentD=10000., depthSum=0., weights=0.;
   float invWidth2=1./max(1.,anatomy.y*anatomy.y);
   float invHalfWidth2=1./max(1.,anatomy.y*anatomy.y*.25);
   vec2 material=vec2(0.);
@@ -93,6 +93,10 @@ void main(){
     float seg2=max(.0001,dot(seg,seg)), t=clamp(dot(q,seg)/seg2,0.,1.);
     vec2 v=q-seg*t, axis=seg*inversesqrt(seg2);
     float r=mix(a.z,b.z,t), rr=dot(v,v);
+    if(anatomy.w==FLAGELLATE && i>=${SPINE - 1}){
+      filamentD=min(filamentD,sqrt(rr)-r);
+      continue;
+    }
     if(anatomy.w==WORM && i<${SPINE - 1}){
       vec3 m0=wormTangent[i], m1=wormTangent[i+1];
       // A Hermite segment departs from its chord by at most a quarter
@@ -118,12 +122,20 @@ void main(){
     float join=anatomy.w==WORM ? 0. : max(blend-abs(d-dist),0.)/blend;
     d=min(d,dist)-join*join*blend*.25;
   }
+  // One continuous membrane covers the root and the unpigmented filament.
+  float filament=0.;
+  if(anatomy.w==FLAGELLATE){
+    const float junction=.32;
+    filament=clamp(.5+.5*(d-filamentD)/junction,0.,1.);
+    d=mix(d,filamentD,filament)-junction*filament*(1.-filament);
+  }
   float focus=smoothstep(.62,1.,life.w);
   float aa=clamp(fwidth(d),.25,2.5)+.30*focus;
   float chamber=pow(depthSum,1./6.);
   // A narrow dark boundary and displaced return of light resolve transparent
   // walls. Integrate their widths over a display pixel at low magnification.
   float wall=(anatomy.w==AMOEBA?.19:anatomy.w==DIATOM?.27:.22)+min(.12,.003*anatomy.y);
+  wall=mix(wall,.16,filament);
   float spread=sqrt(wall*wall+.20*aa*aa);
   float edgeDist=(d+.16*spread)/spread;
   float shell=(wall/spread)*exp(-.5*edgeDist*edgeDist);
@@ -265,7 +277,7 @@ void main(){
     tau+=vec3(.11,.115,.148)*gut*(.22+sediment)+vec3(.065,.077,.054)*packing*grain;
     textureStrength=.58;
   }
-  vec3 col=field*exp(-depth*tau);
+  vec3 col=field*exp(-depth*tau)*(1.-.12*filament*inside);
   if(foodVacuole>0.){
     // The original slide's ochre/olive food pigment varies by lineage.
     vec3 food=mix(vec3(.45,.30,.137),vec3(.31,.40,.13),smoothstep(.21,.78,anatomy.z));
@@ -398,24 +410,26 @@ class Tissue extends SlideOptics {
     gl.uniform2f(u.viewSize, view.width, view.height)
     for (const group of [pond.remnants, pond.cells])
       for (const c of group) {
+        const count = opticalNodeCount(c)
         const curvePad = wormCurvePad(c)
         if (c.plan.worm) gl.uniform3fv(u['wormTangent[0]'], wormSpineTangents(c.nodes, this.wormTangents))
         let x0 = Infinity,
           x1 = -Infinity,
           y0 = Infinity,
           y1 = -Infinity
-        for (let i = 0; i < c.nodeCount; i++) {
-          const b = c.nodes[i],
+        for (let i = 0; i < count; i++) {
+          const b = opticalNode(c, i),
             r = b.r + 4 + curvePad
           x0 = Math.min(x0, b.x - r)
           x1 = Math.max(x1, b.x + r)
           y0 = Math.min(y0, b.y - r)
           y1 = Math.max(y1, b.y + r)
           if (!i) continue
-          const a = c.nodes[b.parent],
+          const filament = i >= c.nodeCount
+          const a = (filament ? c.tail : c.nodes)[b.parent],
             idx = (i - 1) * 4
-          const from = b.parent / (SPINE - 1),
-            to = i < SPINE ? i / (SPINE - 1) : from + 0.025
+          const from = filament ? 1 : b.parent / (SPINE - 1),
+            to = filament ? 1 : i < SPINE ? i / (SPINE - 1) : from + 0.025
           this.starts[idx] = a.x
           this.starts[idx + 1] = a.y
           this.starts[idx + 2] = a.r
@@ -427,9 +441,9 @@ class Tissue extends SlideOptics {
           this.ends[idx + 2] = b.r
           this.ends[idx + 3] = c.plan.lobe ? Math.hypot(b.x, b.y) + b.r : to
         }
-        gl.uniform4fv(u['startNode[0]'], this.starts, 0, (c.nodeCount - 1) * 4)
-        gl.uniform4fv(u['endNode[0]'], this.ends, 0, (c.nodeCount - 1) * 4)
-        gl.uniform1i(u.pieces, c.nodeCount - 1)
+        gl.uniform4fv(u['startNode[0]'], this.starts, 0, (count - 1) * 4)
+        gl.uniform4fv(u['endNode[0]'], this.ends, 0, (count - 1) * 4)
+        gl.uniform1i(u.pieces, count - 1)
         gl.uniform4f(u.bounds, x0, y0, x1, y1)
         gl.uniform1f(u.visibility, c.fade ?? 1)
         gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, tissueTypes[c.genes.form])
@@ -470,7 +484,7 @@ class Tissue extends SlideOptics {
         aroundEdges(
           c.x,
           c.y,
-          c.bound + 5 + curvePad,
+          opticalReach(c) + 5,
           pond.width,
           pond.height,
           (x, y) => {

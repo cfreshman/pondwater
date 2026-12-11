@@ -875,8 +875,10 @@ function appendages(ctx, c, x, y, pond) {
     for (let i = 0; i < 8; i++) {
       const foot = c.feet[i],
         tip = c.nodes[foot.tip],
-        shin = c.nodes[foot.tip - 1]
-      const heading = Math.atan2(tip.y - shin.y, tip.x - shin.x),
+        shin = c.nodes[tip.parent]
+      // The front pair flexes back against the sweep of the lower leg.
+      const along = tip.x - shin.x
+      const heading = Math.atan2(tip.y - shin.y, i < 2 ? -along : along),
         len = c.length * 0.039
       ctx.save()
       ctx.translate(tip.x, tip.y)
@@ -905,20 +907,6 @@ function appendages(ctx, c, x, y, pond) {
       }
       ctx.restore()
     }
-  }
-  if (c.plan.flag) {
-    ctx.beginPath()
-    for (let i = 0; i < c.tail.length; i++) {
-      const n = c.tail[i]
-      if (i) ctx.lineTo(n.x, n.y)
-      else ctx.moveTo(n.x, n.y)
-    }
-    ctx.strokeStyle = 'rgba(238,238,219,.75)'
-    ctx.lineWidth = 1.05
-    ctx.stroke()
-    ctx.strokeStyle = 'rgba(83,86,59,.72)'
-    ctx.lineWidth = 0.45
-    ctx.stroke()
   }
   if (c.plan.slipper) {
     ctx.beginPath()
@@ -1168,6 +1156,21 @@ function wormCurvePad(c) {
   return c.plan.worm ? (0.5 * c.length) / (SPINE - 1) : 0
 }
 
+// The first flagellum point coincides with the last body joint.
+function opticalNodeCount(c) {
+  return c.nodeCount + (c.plan.flag ? Math.max(0, c.tail.length - 1) : 0)
+}
+function opticalNode(c, i) {
+  return i < c.nodeCount ? c.nodes[i] : c.tail[i - c.nodeCount + 1]
+}
+function opticalReach(c) {
+  let reach = c.bound + wormCurvePad(c)
+  if (c.plan.flag) {
+    for (const point of c.tail) reach = Math.max(reach, Math.hypot(point.x, point.y) + point.r)
+  }
+  return reach
+}
+
 function traceWormOutline(path, c, tangents) {
   let lastX, lastY, lastTX, lastTY, lastAngle, firstAngle
   for (const side of [1, -1]) {
@@ -1220,8 +1223,8 @@ function drawRim2D(ctx, c, hull) {
     right = -Infinity,
     bottom = -Infinity
   const padding = 3 + wormCurvePad(c)
-  for (let i = 0; i < c.nodeCount; i++) {
-    const n = c.nodes[i],
+  for (let i = 0, count = opticalNodeCount(c); i < count; i++) {
+    const n = opticalNode(c, i),
       r = n.r + padding
     left = Math.min(left, n.x - r)
     right = Math.max(right, n.x + r)
@@ -1256,6 +1259,7 @@ function drawRim2D(ctx, c, hull) {
 // Draw the optical silhouette from the current pose when WebGL is unavailable.
 function drawTissue2D(ctx, c, x, y) {
   ctx.save()
+  if (c.plan.flag) ctx.globalCompositeOperation = 'multiply'
   ctx.translate(x, y)
   ctx.rotate(c.angle)
   const hull = new Path2D()
@@ -1286,9 +1290,9 @@ function drawTissue2D(ctx, c, x, y) {
     }
     hull.closePath()
   } else
-    for (let i = 1; i < c.nodeCount; i++) {
-      const b = c.nodes[i],
-        a = c.nodes[b.parent],
+    for (let i = 1, count = opticalNodeCount(c); i < count; i++) {
+      const b = opticalNode(c, i),
+        a = (i < c.nodeCount ? c.nodes : c.tail)[b.parent],
         dx = b.x - a.x,
         dy = b.y - a.y,
         d = Math.hypot(dx, dy) || 1,
@@ -1306,14 +1310,14 @@ function drawTissue2D(ctx, c, x, y) {
     }
   drawRim2D(ctx, c, hull)
   ctx.save()
-  ctx.clip(hull)
   const tone = ctx.createLinearGradient(0, -c.width * 0.53, 0, c.width * 0.56)
   tone.addColorStop(0, 'rgba(237,240,229,.48)')
   tone.addColorStop(0.28, 'rgba(143,150,140,.29)')
   tone.addColorStop(0.72, 'rgba(128,136,126,.33)')
   tone.addColorStop(1, 'rgba(65,72,65,.48)')
   ctx.fillStyle = tone
-  ctx.fillRect(-c.length, -c.length, c.length * 2, c.length * 2)
+  ctx.fill(hull)
+  ctx.clip(hull)
   drawAnatomy2D(ctx, c)
   const groups = grainsFor(c)
   for (let k = 0; k < groups.length; k++) {
@@ -1445,10 +1449,17 @@ function drawSuspension2D(ctx, pond) {
   }
 }
 
-function drawSlide(ctx, pond, gpu, view) {
+function drawSlide(ctx, pond, gpu, view, field) {
   const w = pond.width,
     h = pond.height
-  ctx.clearRect(0, 0, w, h)
+  if (!gpu && field) {
+    // Give the Canvas material the same local illumination as the GPU sampler.
+    ctx.save()
+    ctx.resetTransform()
+    ctx.globalCompositeOperation = 'copy'
+    ctx.drawImage(field, 0, 0)
+    ctx.restore()
+  } else ctx.clearRect(0, 0, w, h)
   const ratio = ctx.canvas.width / view.width
   for (const b of pond.beds)
     if (b.loose)
@@ -1470,7 +1481,7 @@ function drawSlide(ctx, pond, gpu, view) {
       aroundEdges(
         c.x,
         c.y,
-        c.bound + 3 + wormCurvePad(c),
+        opticalReach(c) + 3,
         w,
         h,
         (x, y) => drawTissue2D(ctx, c, x, y),
@@ -1479,14 +1490,12 @@ function drawSlide(ctx, pond, gpu, view) {
       )
       ctx.restore()
     }
-  for (const c of pond.cells)
+  for (const c of pond.cells) {
+    if (gpu && !c.feet && !c.plan.slipper && !c.stalk) continue
     aroundEdges(
       c.x,
       c.y,
-      Math.max(
-        c.bound + wormCurvePad(c) + c.length * 1.55 * c.plan.flag,
-        c.stalk ? c.stalk.length + c.length : 0,
-      ),
+      Math.max(opticalReach(c) + 3, c.stalk ? c.stalk.length + c.length : 0),
       w,
       h,
       (x, y) => {
@@ -1496,4 +1505,5 @@ function drawSlide(ctx, pond, gpu, view) {
       c.entry?.axis,
       view,
     )
+  }
 }

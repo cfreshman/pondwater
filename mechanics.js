@@ -169,10 +169,11 @@ function bodyPlan(g) {
 }
 
 const SPINE = 11
+const FLAGELLUM_NODES = 21
 const BEAR_NODES = SPINE + 8 * 3
 const MEMBRANE_SAMPLES = 48
 const CYTOPLASM_GRAINS = 32
-const MAX_NODES = Math.max(BEAR_NODES, MEMBRANE_SAMPLES + 1)
+const MAX_NODES = Math.max(BEAR_NODES, MEMBRANE_SAMPLES + 1, SPINE + FLAGELLUM_NODES - 1)
 function joint() {
   return { x: 0, y: 0, z: 0, r: 0, parent: -1, vx: 0, vy: 0, vz: 0 }
 }

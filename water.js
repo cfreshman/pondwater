@@ -536,7 +536,7 @@ class Pond {
       flowSample: { x: 0, y: 0 },
       nodes: Array.from({ length: p.bear ? BEAR_NODES : p.lobe ? MEMBRANE_SAMPLES + 1 : SPINE }, joint),
       membrane: null,
-      tail: Array.from({ length: p.flag ? 21 : 0 }, joint),
+      tail: Array.from({ length: p.flag ? FLAGELLUM_NODES : 0 }, joint),
       elements: [],
       stalk: null,
       bearState: p.bear

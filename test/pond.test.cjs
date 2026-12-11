@@ -34,9 +34,14 @@ const {
   plantHeight,
   wormSpineTangents,
   traceWormOutline,
+  appendages,
+  opticalNodeCount,
+  opticalNode,
+  opticalReach,
+  MAX_NODES,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -513,6 +518,75 @@ test('a rare arrival and the guaranteed sighting use one water bear with four id
   example.step(1 / 30)
   assert.equal(example.cells.filter((c) => c.plan.bear).length, 1)
   assert.equal(example.nextBear, Infinity)
+})
+
+test('both front claws counter-rotate at their toes during stance and recovery', () => {
+  const pond = new Pond(1000, 560, 42, { tardigrade: true })
+  const bear = pond.cells.find((c) => c.plan.bear)
+  const angles = [],
+    origins = []
+  const ctx = {
+    rotate(angle) {
+      angles.push(angle)
+    },
+    translate(x, y) {
+      origins.push([x, y])
+    },
+    save() {},
+    restore() {},
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    bezierCurveTo() {},
+    quadraticCurveTo() {},
+    fill() {},
+    stroke() {},
+  }
+  const delta = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a))
+  for (const steer of [-0.8, 0, 0.8]) {
+    bear.steer = steer
+    let previous
+    for (let step = 0; step <= 64; step++) {
+      bear.gait = (2 * Math.PI * step) / 64
+      shapeCell(bear, 0)
+      angles.length = origins.length = 0
+      appendages(ctx, bear, bear.x, bear.y, pond)
+      assert.equal(angles.length, 9)
+      const frame = bear.feet.map((foot, i) => {
+        const tip = bear.nodes[foot.tip],
+          shin = bear.nodes[tip.parent]
+        const lowerLeg = Math.atan2(tip.y - shin.y, tip.x - shin.x),
+          claw = angles[i + 1]
+        assert.deepEqual(origins[i + 1], [tip.x, tip.y])
+        assert(Math.abs(Math.sin(claw) - Math.sin(lowerLeg)) < 1e-9)
+        if (previous) {
+          const legTurn = delta(previous[i].lowerLeg, lowerLeg),
+            clawTurn = delta(previous[i].claw, claw)
+          assert(Math.abs(clawTurn - (i < 2 ? -legTurn : legTurn)) < 1e-9)
+        }
+        return { lowerLeg, claw }
+      })
+      previous = frame
+    }
+  }
+})
+
+test('the flagellum extends the visible body from its root to its wrapped tip', () => {
+  const pond = new Pond(1000, 560, 12),
+    cell = specimen(pond, 'flagellate', 0, 2)
+  const count = opticalNodeCount(cell)
+  assert.equal(count, cell.nodeCount + cell.tail.length - 1)
+  assert(count <= MAX_NODES)
+  assert.equal(opticalNode(cell, cell.nodeCount - 1).x, cell.tail[0].x)
+  assert.equal(opticalNode(cell, cell.nodeCount - 1).y, cell.tail[0].y)
+  for (let i = 1; i < cell.tail.length; i++)
+    assert.equal(opticalNode(cell, cell.nodeCount - 1 + i), cell.tail[i])
+  const reach = opticalReach(cell)
+  assert(reach > cell.bound)
+  for (const n of cell.tail) assert(reach >= Math.hypot(n.x, n.y) + n.r)
+  const copies = []
+  aroundEdges(reach - 1, 100, reach, pond.width, pond.height, (x) => copies.push(x))
+  assert.deepEqual(copies, [reach - 1, pond.width + reach - 1])
 })
 
 test('water bears make forward progress and their stance claws support their weight', () => {

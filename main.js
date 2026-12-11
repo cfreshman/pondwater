@@ -108,7 +108,7 @@ function drawingRatio(width, height, dpr) {
 }
 function paint(scene = pond) {
   if (!scene) return
-  drawSlide(water, scene, Boolean(tissue), view)
+  drawSlide(water, scene, Boolean(tissue), view, substrate)
   if (tissue) tissue.draw(scene, view)
 }
 function drawField() {
