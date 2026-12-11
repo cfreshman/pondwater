@@ -54,7 +54,7 @@ function fit() {
   if (!rect.width || !rect.height || key === resizeKey) return
   resizeKey = key
   view = slideView(rect.width, rect.height, phone)
-  const { worldWidth: w, worldHeight: h } = view
+  const { width: w, height: h } = view
   const first = !pond
   if (first)
     pond = new Pond(w, h, crypto.getRandomValues(new Uint32Array(1))[0], { tardigrade: forceWaterBear })

@@ -380,41 +380,17 @@ test('the zoomed phone field retains microscopic detail at the same population d
   assert(p.cells.every((c) => Number.isFinite(c.x + c.y)))
 })
 
-test('phone magnification crops a full pond and keeps periodic copies beyond the visible glass', () => {
-  for (const [sw, sh] of [
-    [390, 844],
-    [844, 390],
-  ]) {
-    const v = slideView(sw, sh, true)
-    assert(Math.abs(v.worldWidth * v.worldHeight - 560000 / 1.25 ** 2) < 1e-6)
-    assert(Math.abs(v.worldWidth / v.width - 1.5) < 1e-9)
-    assert(Math.abs(v.worldHeight / v.height - 1.5) < 1e-9)
-    assert(Math.abs(v.left / v.width - 0.25) < 1e-9 && Math.abs(v.top / v.height - 0.25) < 1e-9)
-    const at = (x) => {
-      const copies = []
-      aroundEdges(
-        x,
-        v.worldHeight / 2,
-        2,
-        v.worldWidth,
-        v.worldHeight,
-        (x, y) => copies.push(x),
-        undefined,
-        v,
-      )
-      return copies
-    }
-    assert.deepEqual(at(v.left + 1), [v.left + 1])
-    assert.deepEqual(at(v.left - 3), [])
-    assert.deepEqual(at(v.worldWidth - 1), [])
-    assert.deepEqual(at(1), [])
-    assert.deepEqual(at(v.left + v.width + 1), [v.left + v.width + 1])
+test('phones show the full pond at the original scale and wrap at the visible edges', () => {
+  for (const [sw, sh, phone] of [[390, 844, true], [844, 390, true], [1200, 740, false]]) {
+    const view = slideView(sw, sh, phone)
+    assert.equal(view.left, 0)
+    assert.equal(view.top, 0)
+    assert(Math.abs(view.width * view.height - 560000 / (phone ? 1.25 ** 2 : 1)) < 1e-6)
+    assert(Math.abs(view.width / view.height - sw / sh) < 1e-9)
+    const copies = []
+    aroundEdges(1, view.height / 2, 2, view.width, view.height, (x) => copies.push(x), undefined, view)
+    assert.deepEqual(copies, [1, view.width + 1])
   }
-  const desktop = slideView(1200, 740, false)
-  assert.equal(desktop.left, 0)
-  assert.equal(desktop.top, 0)
-  assert.equal(desktop.width, desktop.worldWidth)
-  assert.equal(desktop.height, desktop.worldHeight)
 })
 
 test('a bacteria lookup includes wrapped neighbours once and discards old positions', () => {

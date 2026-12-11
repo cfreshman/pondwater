@@ -2,19 +2,7 @@
 
 function slideView(screenWidth, screenHeight, phone) {
   const scale = Math.sqrt((screenWidth * screenHeight) / REFERENCE_AREA) * (phone ? 1.25 : 1)
-  const worldWidth = screenWidth / scale,
-    worldHeight = screenHeight / scale
-  const magnification = phone ? 1.5 : 1
-  const width = worldWidth / magnification,
-    height = worldHeight / magnification
-  return {
-    left: (worldWidth - width) / 2,
-    top: (worldHeight - height) / 2,
-    width,
-    height,
-    worldWidth,
-    worldHeight,
-  }
+  return { left: 0, top: 0, width: screenWidth / scale, height: screenHeight / scale }
 }
 
 // The solver owns all model state. Keep just the last solved optical pose,
