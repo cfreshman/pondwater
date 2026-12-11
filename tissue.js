@@ -43,6 +43,13 @@ uniform vec2 current;
 uniform float markings;
 const float CILIATE=0., DIATOM=1., DESMID=2., AMOEBA=3., WORM=4., BEAR=5., FLAGELLATE=6., BELL=7.;
 ${opticalNoise}
+${pigmentGrain}
+// Fraction of a pixel covered by a thin line, including unresolved filaments.
+float lineCoverage(float distanceToAxis,float width,float pixelWidth){
+  float hi=clamp(.5+(.5*width-distanceToAxis)/pixelWidth,0.,1.);
+  float lo=clamp(.5-(.5*width+distanceToAxis)/pixelWidth,0.,1.);
+  return hi-lo;
+}
 float organ(vec2 p,vec2 center,vec2 radius){
   vec2 q=(p-center)/radius;
   return 1.-smoothstep(.56,1.10,dot(q,q));
@@ -67,7 +74,7 @@ void wormSpan(vec3 a,vec3 b,vec3 m0,vec3 m1,vec2 p,inout float t,out vec2 v,out 
   r=max(0.,center.z);
 }
 void main(){
-  float d=10000., filamentD=10000., depthSum=0., weights=0.;
+  float d=10000., filamentD=10000., filamentAxis=10000., depthSum=0., weights=0.;
   float invWidth2=1./max(1.,anatomy.y*anatomy.y);
   float invHalfWidth2=1./max(1.,anatomy.y*anatomy.y*.25);
   vec2 material=vec2(0.);
@@ -94,7 +101,9 @@ void main(){
     vec2 v=q-seg*t, axis=seg*inversesqrt(seg2);
     float r=mix(a.z,b.z,t), rr=dot(v,v);
     if(anatomy.w==FLAGELLATE && i>=${SPINE - 1}){
-      filamentD=min(filamentD,sqrt(rr)-r);
+      float axisDistance=sqrt(rr);
+      filamentD=min(filamentD,axisDistance-r);
+      filamentAxis=min(filamentAxis,axisDistance);
       continue;
     }
     if(anatomy.w==WORM && i<${SPINE - 1}){
@@ -131,6 +140,8 @@ void main(){
   }
   float focus=smoothstep(.62,1.,life.w);
   float aa=clamp(fwidth(d),.25,2.5)+.30*focus;
+  float pixelWidth=max(length(dFdx(local)),length(dFdy(local)));
+  float filamentPixel=max(.01,max(.78*pixelWidth,fwidth(filamentAxis)));
   float chamber=pow(depthSum,1./6.);
   // A narrow dark boundary and displaced return of light resolve transparent
   // walls. Integrate their widths over a display pixel at low magnification.
@@ -180,7 +191,7 @@ void main(){
   float inside=1.-smoothstep(-aa,aa,d);
   float lenses=exp(-14.*abs(inclusion))*chamber;
   float core=(1.-smoothstep(-.09,.04,inclusion))*chamber;
-  vec3 field=texture(slide,screenUV).rgb;
+  const vec3 lamp=${brightfieldLamp};
   // Unstained tissue transmits most of the field. Optical depth accumulates
   // locally in pigment, digestive contents, or the mineral valve.
   float depth=clamp(chamber,0.,1.3);
@@ -277,11 +288,11 @@ void main(){
     tau+=vec3(.11,.115,.148)*gut*(.22+sediment)+vec3(.065,.077,.054)*packing*grain;
     textureStrength=.58;
   }
-  vec3 col=field*exp(-depth*tau)*(1.-.12*filament*inside);
+  vec3 col=lamp*exp(-depth*tau);
   if(foodVacuole>0.){
     // The original slide's ochre/olive food pigment varies by lineage.
     vec3 food=mix(vec3(.45,.30,.137),vec3(.31,.40,.13),smoothstep(.21,.78,anatomy.z));
-    col=mix(col,field*food,clamp(.63*chamber*foodVacuole,0.,.70));
+    col=mix(col,lamp*food,clamp(.63*chamber*foodVacuole,0.,.70));
   }
   col-=textureStrength*(1.-.25*focus)*vec3(lenses*(.20-.13*facet)+.095*core*darkCore);
   if(anatomy.w==BEAR){
@@ -301,11 +312,11 @@ void main(){
     col-=vec3(.11,.1,.078)*exp(-8.*abs(length(bulb)-.83))*chamber;
     float stylet=abs(across)-(.58+axial*anatomy.y*.61);
     col-=vec3(.113,.107,.091)*exp(-abs(stylet)*2.4)*front*chamber;
-    col+=field*.03*collar*oblique*inside;
+    col+=lamp*.03*collar*oblique*inside;
   }
   if(anatomy.w==AMOEBA){
     float clearCap=(.12+.18*advancing)*membraneRadius;
-    col=mix(field*.985,col,.23+.77*smoothstep(0.,max(.6,clearCap),-d));
+    col=mix(lamp*.985,col,.23+.77*smoothstep(0.,max(.6,clearCap),-d));
     // Individually advected inclusions make internal streams visible
     // independently of the membrane's changing outline.
     for(int i=0;i<${CYTOPLASM_GRAINS};i++){
@@ -317,29 +328,46 @@ void main(){
       float rim=exp(-abs(distance-r)*2.8/max(.45,aa))*.31;
       float thickness=sqrt(max(0.,1.-dot(q,q)/max(.01,r*r)));
       vec3 inclusionDepth=mix(vec3(.56,.86,1.46),vec3(.76,.66,1.12),.5+.5*g.w);
-      vec3 pigment=g.w<-.28?field*1.012:field*exp(-thickness*inclusionDepth*(.65+.64*fine));
+      vec3 pigment=g.w<-.28?lamp*1.012:lamp*exp(-thickness*inclusionDepth*(.65+.64*fine));
       col=mix(col,pigment,a*(g.w<-.28?.68:.85));
       col-=vec3(.24,.23,.205)*rim;
       float glint=length(q+vec2(.30,.35)*r)/max(.3,r);
-      col+=field*.10*exp(-glint*glint*12.)*a;
+      col+=lamp*.10*exp(-glint*glint*12.)*a;
     }
   }
   float meal=feedingSite.z*exp(-dot(local-feedingSite.xy,local-feedingSite.xy)/max(1.5,anatomy.y*.6));
-  col=mix(col,field*vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
-  col+=field*textureStrength*(.12*core*(1.-darkCore)+(grain-.51)*.19*chamber);
-  col+=field*clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24)*.75;
+  col=mix(col,lamp*vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
+  col+=lamp*textureStrength*(.12*core*(1.-darkCore)+(grain-.51)*.19*chamber);
+  col+=lamp*clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24)*.75;
   col*=1.-shell*(.34-.14*oblique);
   float inner=(d+2.15*spread)/(spread+.18);
   float outer=(d-1.65*spread)/(spread+.12);
   float glint=exp(-.5*inner*inner)*(.09+.055*oblique)+exp(-.5*outer*outer)*(.07-.04*oblique);
-  col+=field*(1.-col)*glint;
+  col+=lamp*(1.-col)*glint;
   float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
-  // Factor the observed colour into a translucent layer over the original field.
-  // This lets a loose strand or another cell show through an unpigmented lobe.
-  vec3 change=clamp(col,0.,1.)-field;
+  // Expose the existing anatomy to the same light as the plant material.
+  // Only resolved pigment receives the fine, zero-centred variation of a plastid.
+  vec3 transmission=max(vec3(0.),col/lamp);
+  float stain=smoothstep(.10,.49,max(transmission.r,transmission.g)-transmission.b);
+  float resolved=(1.-smoothstep(.50,1.4,pixelWidth))*(1.-.59*focus);
+  if(stain*resolved>.004){
+    float density=1.+.37*stain*resolved*(pigmentGrain(uv+life.x)-.5);
+    transmission=pow(max(transmission,vec3(.001)),vec3(density));
+  }
+  if(filament>0.){
+    // Keep the original fine amber thread on clear water. Both the narrow
+    // absorbing core and the weak optical rim transmit the local algal field.
+    float rim=lineCoverage(filamentAxis,1.05,filamentPixel);
+    float core=lineCoverage(filamentAxis,.45,filamentPixel);
+    vec3 thread=mix(vec3(1.)+vec3(.077,.018,-.015)*rim,vec3(.385,.370,.265),.72*core);
+    transmission=mix(transmission,thread,filament);
+    coverage=mix(coverage,1.,filament);
+  }
+  vec3 field=texture(slide,screenUV).rgb;
+  vec3 change=clamp(field*transmission,0.,1.)-field;
   vec3 need=max(-change/max(field,vec3(.001)),change/max(1.-field,vec3(.001)));
-  float opacity=clamp(max(need.r,max(need.g,need.b))+.065,.10,1.);
-  pixel=vec4(clamp(field+change/opacity,0.,1.),coverage*visibility*opacity);
+  float opacity=clamp(max(need.r,max(need.g,need.b)),0.,1.);
+  pixel=vec4(clamp(field+change/max(.0001,opacity),0.,1.),coverage*visibility*opacity);
 }`
 
 class Tissue extends SlideOptics {

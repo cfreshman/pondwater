@@ -43,7 +43,12 @@ vec3 defocus(sampler2D source, vec2 coord, vec2 sigma){
 }
 `
 
+const brightfieldLamp = 'vec3(.846,.911,.876)'
+const pigmentGrain = `
+float pigmentGrain(vec2 p){return noise2(p*1.41);}
+`
 const opticalPigment = `
+${pigmentGrain}
 vec3 pigment(vec3 sharp,vec2 p,float resolved){
   float green=smoothstep(.055,.43,sharp.g-sharp.b)*smoothstep(-.06,.10,sharp.g-sharp.r);
   float amber=smoothstep(.08,.42,sharp.r-sharp.b)*smoothstep(.02,.21,sharp.r-sharp.g);
@@ -51,7 +56,7 @@ vec3 pigment(vec3 sharp,vec2 p,float resolved){
   if(stain>.005){
     // Pigment packing varies within stained tissue. Clear sleeves transmit the lamp.
     float cloud=noise2(p*.16), mottling=noise2(p*.52+2.6*cloud);
-    float fine=noise2(p*1.41);
+    float fine=pigmentGrain(p);
     float aggregate=smoothstep(.46,.78,mottling*.64+cloud*.36);
     float density=.67+.50*fine+.22*cloud+.93*aggregate;
     vec3 opticalDepth=-log(max(sharp,vec3(.009)));
@@ -101,7 +106,7 @@ void main(){
 
   vec2 off=(uv-vec2(.46,.51))*1.76;
   float lamp=.027*(.48-dot(off,off))+.029*(noise2(uv*3.1+seed*.17)-.5);
-  vec3 light=vec3(.846,.911,.876)+lamp+vec3(.009,.002,-.006)*(uv.x-uv.y);
+  vec3 light=${brightfieldLamp}+lamp+vec3(.009,.002,-.006)*(uv.x-uv.y);
   float grain=(hash(floor(uv/texel)+seed)-.5)*.012;
   pixel=vec4(clamp(light*sharp*soft+edge*.073+grain,0.,1.),1.);
 }`

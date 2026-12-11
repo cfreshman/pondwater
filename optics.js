@@ -1223,8 +1223,8 @@ function drawRim2D(ctx, c, hull) {
     right = -Infinity,
     bottom = -Infinity
   const padding = 3 + wormCurvePad(c)
-  for (let i = 0, count = opticalNodeCount(c); i < count; i++) {
-    const n = opticalNode(c, i),
+  for (let i = 0; i < c.nodeCount; i++) {
+    const n = c.nodes[i],
       r = n.r + padding
     left = Math.min(left, n.x - r)
     right = Math.max(right, n.x + r)
@@ -1262,6 +1262,20 @@ function drawTissue2D(ctx, c, x, y) {
   if (c.plan.flag) ctx.globalCompositeOperation = 'multiply'
   ctx.translate(x, y)
   ctx.rotate(c.angle)
+  if (c.plan.flag && c.tail.length) {
+    // The filament transmits the same substrate as the body. A subpixel
+    // shaft needs a line profile of its own; a full body rim is too wide.
+    ctx.beginPath()
+    ctx.moveTo(c.tail[0].x, c.tail[0].y)
+    for (let i = 1; i < c.tail.length; i++) ctx.lineTo(c.tail[i].x, c.tail[i].y)
+    ctx.lineCap = ctx.lineJoin = 'round'
+    ctx.strokeStyle = 'rgba(255,255,251,.75)'
+    ctx.lineWidth = 1.05
+    ctx.stroke()
+    ctx.strokeStyle = 'rgba(98,94,68,.72)'
+    ctx.lineWidth = 0.45
+    ctx.stroke()
+  }
   const hull = new Path2D()
   let perimeter
   if (c.plan.worm) {
@@ -1290,9 +1304,9 @@ function drawTissue2D(ctx, c, x, y) {
     }
     hull.closePath()
   } else
-    for (let i = 1, count = opticalNodeCount(c); i < count; i++) {
-      const b = opticalNode(c, i),
-        a = (i < c.nodeCount ? c.nodes : c.tail)[b.parent],
+    for (let i = 1; i < c.nodeCount; i++) {
+      const b = c.nodes[i],
+        a = c.nodes[b.parent],
         dx = b.x - a.x,
         dy = b.y - a.y,
         d = Math.hypot(dx, dy) || 1,
