@@ -5,6 +5,7 @@ const waterCanvas = document.getElementById('water')
 const tissueCanvas = document.getElementById('tissue')
 const stage = document.querySelector('main')
 const slideField = document.getElementById('slide-field')
+const slideCover = document.getElementById('slide-cover')
 const ground = substrate.getContext('2d', { alpha: false })
 const water = waterCanvas.getContext('2d')
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
@@ -32,49 +33,51 @@ let lastTime = null,
 
 // The outgoing field finishes its wipe before navigation. The incoming field
 // stays behind black while the normal four-second simulation warmup runs.
-let slideChange =
-  slideField.animate && performance.getEntriesByType('navigation')[0]?.type === 'reload' ? 'covered' : 'idle'
-if (slideChange === 'covered') slideField.style.visibility = 'hidden'
+let slideChange = performance.getEntriesByType('navigation')[0]?.type === 'reload' ? 'covered' : 'idle'
+slideCover.hidden = slideChange !== 'covered'
+
+function wipeSlide(leaving, finished) {
+  const duration = leaving ? 240 : 310
+  let previous,
+    elapsed = 0
+  function position(progress) {
+    const t = progress * progress * (3 - 2 * progress)
+    const cover = leaving ? 1 - t : -t
+    const drift = leaving ? -t : 1 - t
+    slideCover.style.transform = 'translateX(' + 100 * cover + '%)'
+    slideField.style.transform = 'translateX(' + 3 * drift + '%)'
+  }
+  function advance(now) {
+    // Start on the first display frame. A busy first paint on WebKit must not
+    // count as a whole transition while the cover is still on the glass.
+    if (previous !== undefined) elapsed += Math.min(now - previous, 40)
+    previous = now
+    position(Math.min(1, elapsed / duration))
+    if (elapsed < duration) requestAnimationFrame(advance)
+    else finished()
+  }
+  position(0)
+  slideCover.hidden = false
+  requestAnimationFrame(advance)
+}
 
 document.querySelector('.new-slide').addEventListener('click', (event) => {
-  if (
-    !slideField.animate ||
-    event.button !== 0 ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.shiftKey ||
-    event.altKey
-  )
-    return
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
   if (slideChange !== 'idle') return
   slideChange = 'leaving'
-  const wipe = slideField.animate(
-    [
-      { clipPath: 'inset(0)', transform: 'translateX(0)' },
-      { clipPath: 'inset(0 100% 0 0)', transform: 'translateX(-3%)' },
-    ],
-    { duration: 240, easing: 'cubic-bezier(.45,0,.78,.9)', fill: 'forwards' },
-  )
-  const reload = () => location.reload()
-  wipe.finished.then(reload, reload)
+  wipeSlide(true, () => requestAnimationFrame(() => location.reload()))
 })
 
 function revealSlide() {
   if (slideChange !== 'covered') return
   slideChange = 'arriving'
-  slideField.style.visibility = ''
-  const wipe = slideField.animate(
-    [
-      { clipPath: 'inset(0 0 0 100%)', transform: 'translateX(3%)' },
-      { clipPath: 'inset(0)', transform: 'translateX(0)' },
-    ],
-    { duration: 310, easing: 'cubic-bezier(.18,.66,.30,1)' },
-  )
-  const ready = () => {
+  wipeSlide(false, () => {
+    slideCover.hidden = true
+    slideCover.style.transform = ''
+    slideField.style.transform = ''
     slideChange = 'idle'
-  }
-  wipe.finished.then(ready, ready)
+  })
 }
 
 function isPhoneScreen(width, height, touches, coarse) {
