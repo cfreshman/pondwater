@@ -15,7 +15,6 @@ const darkSubstrate = document.getElementById('dark-substrate')
 const illuminationSwitch = document.querySelector('.illumination')
 let darkfield = false, darkPlateReady = false, brightPlateReady = false
 try { darkfield = localStorage.getItem('pondwater.illumination') === 'darkfield' } catch {}
-const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
 const phone = isPhoneScreen(
   screen.width,
   screen.height,
@@ -211,8 +210,7 @@ function presentSlide() {
 function animate(now) {
   if (document.hidden) return
   const elapsed = lastTime === null ? displayTime : now - lastTime
-  if (lastTime !== null)
-    remainder += Math.min(0.24, (now - lastTime) / 1000) * (reduceMotion.matches ? 0.33 : 1)
+  if (lastTime !== null) remainder += Math.min(0.24, elapsed / 1000)
   lastTime = now
   const steps = Math.floor((remainder + 1e-9) / stepTime)
   for (let i = 0; i < steps; i++) {
