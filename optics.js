@@ -866,28 +866,17 @@ function* substratePasses(ctx, pond, optics, view, keepOnGPU = false) {
   soft.width = soft.height = 0
 }
 
-function appendages(ctx, c, x, y, pond) {
+function appendages(ctx, c, x, y, pond, darkfield = false) {
   ctx.save()
   ctx.translate(x, y)
   ctx.rotate(c.angle)
   ctx.lineCap = 'round'
   if (c.feet) {
     // Short, paired recurved claws at the distal end of each lobopod.
-    for (let i = 0; i < 8; i++) {
-      const foot = c.feet[i],
-        tip = c.nodes[foot.tip],
-        shin = c.nodes[tip.parent],
-        frontPair = i < 2
+    for (const foot of c.feet) {
+      const tip = c.nodes[foot.tip], shin = c.nodes[tip.parent]
       const len = c.length * 0.039
-      let heading = Math.atan2(tip.y - shin.y, tip.x - shin.x)
-      if (frontPair) {
-        const root = c.nodes[shin.parent], hip = root.parent
-        const front = c.nodes[hip - 1], back = c.nodes[hip + 1]
-        const fx = front.x - back.x, fy = front.y - back.y
-        const reach = ((tip.x - root.x) * fx + (tip.y - root.y) * fy) / Math.max(0.001, Math.hypot(fx, fy))
-        const splay = Math.PI / 4 - 0.20 * clamp((reach / c.length + 0.027) / 0.09, -1, 1)
-        heading = Math.atan2(fy, fx) + (i === 0 ? -splay : splay)
-      }
+      const heading = Math.atan2(tip.y - shin.y, tip.x - shin.x)
       ctx.save()
       ctx.translate(tip.x, tip.y)
       ctx.rotate(heading)
@@ -896,15 +885,6 @@ function appendages(ctx, c, x, y, pond) {
           y1 = side * tip.r * 0.76,
           hookX = len * 0.89,
           hookY = y1 + side * tip.r * 1.24
-        if (frontPair) {
-          // Aim each recurved hook from its own insertion. Its terminal point
-          // is offset from the shaft, so rotating the shaft alone folds it back.
-          const hookAngle = Math.atan2(hookY - y0, hookX)
-          ctx.save()
-          ctx.translate(0, y0)
-          ctx.rotate(side * 0.16 - hookAngle)
-          ctx.translate(0, -y0)
-        }
         ctx.beginPath()
         ctx.moveTo(0, y0 - tip.r * 0.22)
         ctx.bezierCurveTo(
@@ -918,12 +898,11 @@ function appendages(ctx, c, x, y, pond) {
         ctx.quadraticCurveTo(len * 0.72, y1 + side * tip.r * 0.33, len * 0.34, y1)
         ctx.lineTo(len * 0.55, y1 + side * tip.r * 0.83)
         ctx.quadraticCurveTo(len * 0.28, y1 + side * tip.r * 0.19, 0, y0 + tip.r * 0.26)
-        ctx.fillStyle = 'rgba(170,155,113,.44)'
+        ctx.fillStyle = darkfield ? 'rgba(178,159,105,.40)' : 'rgba(170,155,113,.44)'
         ctx.fill()
-        ctx.strokeStyle = 'rgba(62,51,30,.83)'
+        ctx.strokeStyle = darkfield ? 'rgba(231,222,179,.79)' : 'rgba(62,51,30,.83)'
         ctx.lineWidth = 0.52
         ctx.stroke()
-        if (frontPair) ctx.restore()
       }
       ctx.restore()
     }
@@ -960,7 +939,7 @@ function appendages(ctx, c, x, y, pond) {
       }
     }
     ctx.lineWidth = 0.38
-    ctx.strokeStyle = 'rgba(65,85,76,.70)'
+    ctx.strokeStyle = darkfield ? 'rgba(211,223,204,.64)' : 'rgba(65,85,76,.70)'
     ctx.stroke()
   }
   if (c.stalk) {
@@ -983,10 +962,10 @@ function appendages(ctx, c, x, y, pond) {
       if (i) ctx.lineTo(px, py)
       else ctx.moveTo(px, py)
     }
-    ctx.strokeStyle = 'rgba(230,231,207,.8)'
+    ctx.strokeStyle = darkfield ? 'rgba(167,183,145,.17)' : 'rgba(230,231,207,.8)'
     ctx.lineWidth = 1.7
     ctx.stroke()
-    ctx.strokeStyle = 'rgba(84,91,65,.74)'
+    ctx.strokeStyle = darkfield ? 'rgba(202,214,170,.74)' : 'rgba(84,91,65,.74)'
     ctx.lineWidth = 0.69
     ctx.stroke()
     const head = c.nodes[0]
@@ -1007,7 +986,7 @@ function appendages(ctx, c, x, y, pond) {
         py + si * len + co * beat,
       )
     }
-    ctx.strokeStyle = 'rgba(82,88,74,.65)'
+    ctx.strokeStyle = darkfield ? 'rgba(217,224,203,.62)' : 'rgba(82,88,74,.65)'
     ctx.lineWidth = 0.39
     ctx.stroke()
   }
@@ -1149,7 +1128,7 @@ function paintGoldenSection(ink, c, w, h) {
 }
 
 // Paint recognisable anatomy on the solved spine when WebGL is unavailable.
-function drawAnatomy2D(ctx, c) {
+function drawAnatomy2D(ctx, c, darkfield) {
   if (c.membrane) return
   const L = c.length,
     W = c.width,
@@ -1168,11 +1147,11 @@ function drawAnatomy2D(ctx, c) {
     const p = at(u, v)
     ctx.beginPath()
     ellipse(ctx, p.x, p.y, L * rx, W * ry, p.angle + tilt)
-    ctx.fillStyle = tint
+    ctx.fillStyle = darkfield && rim ? 'rgba(142,159,141,.075)' : tint
     ctx.fill()
     if (rim) {
       ctx.lineWidth = 0.46
-      ctx.strokeStyle = 'rgba(57,61,57,.67)'
+      ctx.strokeStyle = darkfield ? 'rgba(207,216,201,.52)' : 'rgba(57,61,57,.67)'
       ctx.stroke()
     }
   }
@@ -1222,7 +1201,8 @@ function drawAnatomy2D(ctx, c) {
       body(u + 0.024 * side, 0.027 * side, 0.037, 0.061, 'rgba(89,95,37,.65)')
     }
   } else if (c.plan.flag) {
-    ctx.drawImage(flagellateSection(c), -0.51 * L, -0.53 * W, 1.02 * L, 1.06 * W)
+    const section = flagellateSection(c)
+    ctx.drawImage(darkfield ? darkArtwork(section, section.width / L) : section, -0.51 * L, -0.53 * W, 1.02 * L, 1.06 * W)
   } else if (c.plan.slipper) {
     body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(126,127,102,.42)', -0.13)
     for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)', 0, true)
@@ -1260,6 +1240,28 @@ function drawAnatomy2D(ctx, c) {
     for (let i = 1; i < SPINE - 1; i++) gut.push([i / (SPINE - 1), 0.05 * Math.sin(i * 0.8 + c.phase)])
     canal(gut, 'rgba(147,102,49,.66)', 0.098 * W + 0.42)
     body(0.155, 0, 0.07, 0.095, 'rgba(164,159,127,.46)')
+  } else if (c.plan.bear && darkfield) {
+    // A darkfield section through the gut has one tapering lumen.
+    const edges = [[], []]
+    for (let i = 0; i <= 16; i++) {
+      const t = i / 16, u = .18 + .66*t
+      const y = .045*Math.sin(u*8+c.phase)
+      const r = .16*Math.sin(Math.PI*t)**.74*(.83+.17*Math.cos(u*27+c.phase))
+      edges[0].push(at(u,y-r))
+      edges[1].push(at(u,y+r))
+    }
+    const contour = edges[0].concat(edges[1].reverse())
+    ctx.beginPath()
+    ctx.moveTo(contour[0].x,contour[0].y)
+    for (const p of contour) ctx.lineTo(p.x,p.y)
+    ctx.closePath()
+    const first=contour[0], last=edges[0][16]
+    const fill=ctx.createLinearGradient(first.x,first.y,last.x,last.y)
+    fill.addColorStop(0,'rgba(191,155,92,.08)')
+    fill.addColorStop(.30,'rgba(190,139,63,.49)')
+    fill.addColorStop(.68,'rgba(173,118,49,.42)')
+    fill.addColorStop(1,'rgba(186,148,88,.08)')
+    ctx.fillStyle=fill;ctx.fill()
   } else if (c.plan.bear) {
     for (let i = 0; i < 5; i++)
       body(0.28 + i * 0.102, 0.05 * Math.sin(c.phase + i * 1.6), 0.096, 0.142, 'rgba(139,89,34,.51)')
@@ -1346,7 +1348,7 @@ function traceWormOutline(path, c, tangents) {
 }
 
 let tissueRimCanvas, canvasWormTangents
-function drawRim2D(ctx, c, hull) {
+function drawRim2D(ctx, c, hull, darkfield) {
   const transform = ctx.getTransform(),
     scale = Math.hypot(transform.a, transform.b)
   let left = Infinity,
@@ -1369,12 +1371,12 @@ function drawRim2D(ctx, c, hull) {
   if (h > tissueRimCanvas.height) tissueRimCanvas.height = Math.ceil(h / 32) * 32
   const mask = tissueRimCanvas.getContext('2d')
   mask.resetTransform()
-  mask.clearRect(0, 0, w, h)
+  mask.clearRect(0, 0, w + 2, h + 2)
   mask.setTransform(scale, 0, 0, scale, -left * scale, -top * scale)
   mask.globalCompositeOperation = 'source-over'
-  mask.strokeStyle = 'rgba(63,70,62,.40)'
+  mask.strokeStyle = darkfield ? 'rgba(214,228,211,.83)' : 'rgba(63,70,62,.40)'
   mask.lineWidth = 0.54 + Math.min(0.34, c.width * 0.007) + 0.36 / scale
-  mask.shadowColor = 'rgba(249,250,235,.42)'
+  mask.shadowColor = darkfield ? 'rgba(178,197,143,.24)' : 'rgba(249,250,235,.42)'
   mask.shadowBlur = 0.42 * scale
   mask.shadowOffsetX = -0.6 * scale
   mask.shadowOffsetY = -0.4 * scale
@@ -1388,9 +1390,9 @@ function drawRim2D(ctx, c, hull) {
 }
 
 // Draw the optical silhouette from the current pose when WebGL is unavailable.
-function drawTissue2D(ctx, c, x, y) {
+function drawTissue2D(ctx, c, x, y, darkfield = false) {
   ctx.save()
-  if (c.plan.flag) ctx.globalCompositeOperation = 'multiply'
+  if (c.plan.flag && !darkfield) ctx.globalCompositeOperation = 'multiply'
   ctx.translate(x, y)
   ctx.rotate(c.angle)
   if (c.plan.flag && c.tail.length) {
@@ -1398,7 +1400,7 @@ function drawTissue2D(ctx, c, x, y) {
     // shaft needs a line profile of its own; a full body rim is too wide.
     ctx.save()
     const opacity = ctx.globalAlpha
-    ctx.strokeStyle = 'rgba(98,94,68,.72)'
+    ctx.strokeStyle = darkfield ? 'rgba(217,222,167,.83)' : 'rgba(98,94,68,.72)'
     ctx.lineWidth = 0.45
     for (let i = 1; i < c.tail.length; i++) {
       const a = c.tail[i - 1],
@@ -1458,17 +1460,17 @@ function drawTissue2D(ctx, c, x, y) {
       hull.lineTo(a.x + nx * a.r, a.y + ny * a.r)
       hull.closePath()
     }
-  drawRim2D(ctx, c, hull)
+  drawRim2D(ctx, c, hull, darkfield)
   ctx.save()
   const tone = ctx.createLinearGradient(0, -c.width * 0.53, 0, c.width * 0.56)
-  tone.addColorStop(0, 'rgba(237,240,229,.48)')
-  tone.addColorStop(0.28, 'rgba(143,150,140,.29)')
-  tone.addColorStop(0.72, 'rgba(128,136,126,.33)')
-  tone.addColorStop(1, 'rgba(65,72,65,.48)')
+  tone.addColorStop(0, darkfield ? 'rgba(175,193,162,.15)' : 'rgba(237,240,229,.48)')
+  tone.addColorStop(0.28, darkfield ? 'rgba(125,145,116,.038)' : 'rgba(143,150,140,.29)')
+  tone.addColorStop(0.72, darkfield ? 'rgba(125,145,116,.05)' : 'rgba(128,136,126,.33)')
+  tone.addColorStop(1, darkfield ? 'rgba(193,207,181,.22)' : 'rgba(65,72,65,.48)')
   ctx.fillStyle = tone
   ctx.fill(hull)
   ctx.clip(hull)
-  drawAnatomy2D(ctx, c)
+  drawAnatomy2D(ctx, c, darkfield)
   const groups = c.plan.flag ? [] : grainsFor(c)
   for (let k = 0; k < groups.length; k++) {
     ctx.beginPath()
@@ -1506,6 +1508,7 @@ function drawTissue2D(ctx, c, x, y) {
             ? 'rgba(83,121,33,.58)'
             : 'rgba(133,104,62,.47)'
         : 'rgba(107,113,92,.35)'
+    if (darkfield) ctx.fillStyle = k ? (c.plan.green ? 'rgba(170,202,75,.66)' : 'rgba(204,167,99,.55)') : 'rgba(190,206,181,.30)'
     ctx.fill()
   }
   if (c.membrane)
@@ -1514,7 +1517,7 @@ function drawTissue2D(ctx, c, x, y) {
       ctx.beginPath()
       ellipse(ctx, g.x, g.y, r * 1.04, r * 0.97, g.tint * 0.6)
       const shade = ctx.createLinearGradient(g.x - r, g.y - r * 0.5, g.x + r, g.y + r * 0.5)
-      shade.addColorStop(0, 'rgba(240,242,221,.90)')
+      shade.addColorStop(0, darkfield ? 'rgba(193,208,172,.48)' : 'rgba(240,242,221,.90)')
       shade.addColorStop(
         0.7,
         g.kind === inclusionType.detritus
@@ -1523,13 +1526,13 @@ function drawTissue2D(ctx, c, x, y) {
             ? 'rgba(111,120,111,.68)'
             : 'rgba(201,211,202,.63)',
       )
-      shade.addColorStop(1, 'rgba(111,118,105,.63)')
+      shade.addColorStop(1, darkfield ? 'rgba(168,185,157,.27)' : 'rgba(111,118,105,.63)')
       ctx.fillStyle = shade
       ctx.fill()
       if (g.kind === inclusionType.algae) {
         ctx.beginPath()
         ellipse(ctx, g.x + 0.1 * r, g.y + 0.08 * r, 0.8 * r, 0.74 * r, g.tint)
-        ctx.fillStyle = g.tint > 0.53 ? '#849133' : '#969633'
+        ctx.fillStyle = darkfield ? 'rgba(168,194,65,.75)' : g.tint > 0.53 ? '#849133' : '#969633'
         ctx.fill()
         ctx.beginPath()
         for (let j = 0; j < 7; j++) {
@@ -1547,12 +1550,12 @@ function drawTissue2D(ctx, c, x, y) {
     ctx.beginPath()
     ctx.moveTo(mouth.x + mouth.r, mouth.y)
     ctx.lineTo(bulb.x, bulb.y)
-    ctx.strokeStyle = 'rgba(88,84,65,.59)'
+    ctx.strokeStyle = darkfield ? 'rgba(196,191,145,.56)' : 'rgba(88,84,65,.59)'
     ctx.lineWidth = 0.9
     ctx.stroke()
     ctx.beginPath()
     ellipse(ctx, bulb.x, bulb.y, c.length * 0.046, c.width * 0.087)
-    ctx.strokeStyle = 'rgba(116,106,79,.66)'
+    ctx.strokeStyle = darkfield ? 'rgba(197,190,141,.53)' : 'rgba(116,106,79,.66)'
     ctx.stroke()
   }
   ctx.restore()
@@ -1560,7 +1563,7 @@ function drawTissue2D(ctx, c, x, y) {
 }
 
 const looseArtwork = new WeakMap()
-function drawLooseBed(ctx, b, x, y, ratio) {
+function drawLooseBed(ctx, b, x, y, ratio, darkfield) {
   const source = b.source || b
   let cached = looseArtwork.get(source)
   if (!cached || cached.ratio !== ratio) {
@@ -1568,7 +1571,8 @@ function drawLooseBed(ctx, b, x, y, ratio) {
     cached = plantArtwork(b, ratio, g.left - 5, g.top - 5, g.right + 5, g.bottom + 5)
     looseArtwork.set(source, cached)
   }
-  placePlant(ctx, b, x, y, cached)
+  if (darkfield) cached.dark ||= { ...cached, canvas: darkArtwork(cached.canvas, ratio) }
+  placePlant(ctx, b, x, y, darkfield ? cached.dark : cached)
 }
 
 function drawSuspension2D(ctx, pond) {
@@ -1626,10 +1630,10 @@ function drawSuspension2D(ctx, pond) {
   }
 }
 
-function drawSlide(ctx, pond, gpu, view, field) {
+function drawSlide(ctx, pond, gpu, view, field, darkfield = false) {
   const w = pond.width,
     h = pond.height
-  if (!gpu && field) {
+  if (!gpu && field && !darkfield) {
     // Give the Canvas material the same local illumination as the GPU sampler.
     ctx.save()
     ctx.resetTransform()
@@ -1637,6 +1641,8 @@ function drawSlide(ctx, pond, gpu, view, field) {
     ctx.drawImage(field, 0, 0)
     ctx.restore()
   } else ctx.clearRect(0, 0, w, h)
+  ctx.save()
+  if (darkfield) ctx.globalCompositeOperation = 'screen'
   const ratio = ctx.canvas.width / view.width
   for (const b of pond.beds)
     if (b.loose)
@@ -1648,11 +1654,11 @@ function drawSlide(ctx, pond, gpu, view, field) {
         view.top - 12,
         view.left + view.width + 12,
         view.top + view.height + 12,
-        (x, y) => drawLooseBed(ctx, b, x, y, ratio),
+        (x, y) => drawLooseBed(ctx, b, x, y, ratio, darkfield),
       )
   if (!gpu) {
     drawSuspension2D(ctx, pond)
-    for (const colony of pond.volvox || []) drawVolvox2D(ctx, colony, pond, view)
+    for (const colony of pond.volvox || []) drawVolvox2D(ctx, colony, pond, view, darkfield)
   }
   if (!gpu)
     for (const c of pond.remnants) {
@@ -1664,7 +1670,7 @@ function drawSlide(ctx, pond, gpu, view, field) {
         opticalReach(c) + 3,
         w,
         h,
-        (x, y) => drawTissue2D(ctx, c, x, y),
+        (x, y) => drawTissue2D(ctx, c, x, y, darkfield),
         c.entry?.axis,
         view,
       )
@@ -1679,11 +1685,12 @@ function drawSlide(ctx, pond, gpu, view, field) {
       w,
       h,
       (x, y) => {
-        appendages(ctx, c, x, y, pond)
-        if (!gpu) drawTissue2D(ctx, c, x, y)
+        appendages(ctx, c, x, y, pond, darkfield)
+        if (!gpu) drawTissue2D(ctx, c, x, y, darkfield)
       },
       c.entry?.axis,
       view,
     )
   }
+  ctx.restore()
 }

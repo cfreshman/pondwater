@@ -11,6 +11,10 @@ const slideField = document.getElementById('slide-field')
 const slideCover = document.getElementById('slide-cover')
 const ground = substrate.getContext('2d', { alpha: false })
 const water = waterCanvas.getContext('2d')
+const darkSubstrate = document.getElementById('dark-substrate')
+const illuminationSwitch = document.querySelector('.illumination')
+let darkfield = false, darkPlateReady = false
+try { darkfield = localStorage.getItem('pondwater.illumination') === 'darkfield' } catch {}
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
 const phone = isPhoneScreen(
   screen.width,
@@ -34,6 +38,21 @@ let lastTime = null,
   resizeTimer
 
 let slideChange = 'idle'
+
+function showIllumination() {
+  document.documentElement.classList.toggle('darkfield', darkfield)
+  illuminationSwitch.textContent = darkfield ? 'brightfield' : 'darkfield'
+  illuminationSwitch.setAttribute('aria-label', 'Switch to ' + illuminationSwitch.textContent)
+}
+showIllumination()
+illuminationSwitch.addEventListener('click', () => {
+  darkfield = !darkfield
+  showIllumination()
+  try {
+    localStorage.setItem('pondwater.illumination', darkfield ? 'darkfield' : 'brightfield')
+  } catch {}
+  if (pond) paint(poses.sample(pond, Math.min(1, remainder / stepTime)))
+})
 
 function wipeSlide(leaving, finished) {
   const duration = leaving ? 240 : 310
@@ -111,11 +130,20 @@ function drawingRatio(width, height, dpr) {
 }
 function paint(scene = pond) {
   if (!scene) return
-  drawSlide(water, scene, Boolean(tissue), view, substrate)
-  if (tissue) tissue.draw(scene, view)
+  if (darkfield && !darkPlateReady) {
+    if (darkSubstrate.width !== substrate.width) darkSubstrate.width = substrate.width
+    if (darkSubstrate.height !== substrate.height) darkSubstrate.height = substrate.height
+    if (tissue) tissue.exposeDarkPlate(darkSubstrate, pond, view)
+    else scatterRaster(substrate, darkSubstrate, substrate.width / view.width, false)
+    darkPlateReady = true
+  }
+  drawSlide(water, scene, Boolean(tissue), view, substrate, darkfield)
+  if (tissue) tissue.draw(scene, view, darkfield)
 }
+
 function drawField() {
   drawSubstrate(ground, pond, tissue, view)
+  darkPlateReady = false
   paint()
 }
 function fit() {
@@ -156,6 +184,7 @@ function presentSlide() {
   if (!slide) return
   pond = slide.pond
   poses = new SlideFrames()
+  darkPlateReady = false
   if (slide.field) {
     ground.save()
     ground.resetTransform()

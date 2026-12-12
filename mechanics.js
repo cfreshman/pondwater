@@ -220,28 +220,36 @@ function placeBearFeet(c, dt) {
     const yawStep = 0.22 * c.steer * braced
     const stride = L * 0.068 * (1 - 0.32 * Math.abs(c.steer)) * braced
     const footX = rootX - L * 0.027 + clamp(stride - yawStep * rootY, -L * 0.072, L * 0.092) * sweep
-    let footY =
-      rootY + side * L * (0.104 - lift * 0.033) + clamp(yawStep * rootX, -L * 0.057, L * 0.057) * sweep
-    let kneeY = rootY + side * L * (0.067 - 0.025 * lift)
-    if (pair === 0) {
-      // The turning stride can fold a foreleg, but the toe has to reach
-      // outside the cuticle before its claws can contact the slide.
-      let outside = -Infinity
-      for (let j = 1; j < SPINE; j++) {
-        const a = c.nodes[j - 1], b = c.nodes[j], radius = Math.max(a.r, b.r)
-        const gap = Math.max(0, Math.min(a.x, b.x) - footX, footX - Math.max(a.x, b.x))
-        if (gap < radius) {
-          const flank = Math.max(side * a.y, side * b.y) + Math.sqrt(radius * radius - gap * gap)
-          outside = Math.max(outside, flank)
-        }
+    const reach = L * (0.104 - lift * 0.033)
+    let footY = rootY + side * reach + clamp(yawStep * rootX, -L * 0.057, L * 0.057) * sweep
+    // Every toe contacts the slide outside the cuticle, even in a tight turn.
+    for (let j = 1; j < SPINE; j++) {
+      const a = c.nodes[j - 1], b = c.nodes[j], radius = Math.max(a.r, b.r)
+      const gap = Math.max(0, Math.min(a.x, b.x) - footX, footX - Math.max(a.x, b.x))
+      if (gap < radius) {
+        const flank = Math.max(side * a.y, side * b.y) + Math.sqrt(radius * radius - gap * gap)
+        footY = side * Math.max(side * footY, flank + L * 0.021)
       }
-      footY = side * Math.max(side * footY, outside + L * 0.021)
-      kneeY = rootY + 0.63 * (footY - rootY)
     }
+    // Let the knee share the toe's lateral steering displacement. When an
+    // extreme sweep would fold a hook inward, the upper joint takes the
+    // remaining reach. The foot itself stays at its solved contact point.
+    let kneeX = rootX + (footX - rootX) * 0.47 + L * 0.018 * lift
+    let kneeY = rootY + (footY - rootY) * (L * (0.067 - 0.025 * lift) / reach)
+    const front = c.nodes[parent - 1], back = c.nodes[parent + 1]
+    const axis = Math.hypot(front.x - back.x, front.y - back.y) || 1
+    const fx = (front.x - back.x) / axis, fy = (front.y - back.y) / axis
+    const dx = footX - kneeX, dy = footY - kneeY
+    const along = dx * fx + dy * fy, normal = side * (dy * fx - dx * fy)
+    const outward = Math.max(0.001 * L, normal)
+    const excess = Math.max(0, Math.abs(along) - 0.70 * outward)
+    const shift = Math.sign(along) * excess * excess / (0.08 * outward + excess)
+    kneeX += fx * shift + side * fy * (outward - normal)
+    kneeY += fy * shift - side * fx * (outward - normal)
     place(c.nodes[first], rootX, rootY, L * 0.044, parent, dt)
     place(
       c.nodes[first + 1],
-      rootX + (footX - rootX) * 0.47 + L * 0.018 * lift,
+      kneeX,
       kneeY,
       L * 0.035,
       first,

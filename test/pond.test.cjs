@@ -638,7 +638,7 @@ test('a rare arrival and the guaranteed sighting use one water bear with four id
   assert.equal(example.nextBear, Infinity)
 })
 
-test('the actual foreclaw hooks stay forward, outward and clear of the body through a turning stride', () => {
+test('all eight feet carry the same splayed hooks and stay outward through a turning stride', () => {
   const pond = new Pond(1000, 560, 42, { tardigrade: true })
   const bear = pond.cells.find((c) => c.plan.bear)
   const stack = [],
@@ -686,8 +686,8 @@ test('the actual foreclaw hooks stay forward, outward and clear of the body thro
       bear.angle = 0
       bear.grip = gripping ? { hunter: bear } : null
       const excursion = []
-      for (let step = 0; step <= 64; step++) {
-        bear.gait = (2 * Math.PI * step) / 64
+      for (let step = 0; step <= 256; step++) {
+        bear.gait = (2 * Math.PI * step) / 256
         shapeCell(bear, 0)
         hooks.length = 0
         appendages(ctx, bear, 0, 0, pond)
@@ -700,26 +700,24 @@ test('the actual foreclaw hooks stay forward, outward and clear of the body thro
           for (let j = 0; j < 2; j++) {
             const hook = hooks[2 * i + j]
             assert(Math.hypot(hook.root[0] - tip.x, hook.root[1] - tip.y) < tip.r)
-            if (i >= 2) {
-              const a = Math.atan2(tip.y - shin.y, tip.x - shin.x)
-              const x = 0.89 * 0.039 * bear.length,
-                y = (j ? 1 : -1) * 2 * tip.r
+            const a = Math.atan2(tip.y - shin.y, tip.x - shin.x)
+            for (const [end, length, spread] of [[hook.tip, .89, 2], [hook.spur, .55, 1.59]]) {
+              const x = length * .039 * bear.length, y = (j ? 1 : -1) * spread * tip.r
               assert(
                 Math.hypot(
-                  hook.tip[0] - tip.x - Math.cos(a) * x + Math.sin(a) * y,
-                  hook.tip[1] - tip.y - Math.sin(a) * x - Math.cos(a) * y,
+                  end[0] - tip.x - Math.cos(a) * x + Math.sin(a) * y,
+                  end[1] - tip.y - Math.sin(a) * x - Math.cos(a) * y,
                 ) < 1e-8,
+                'each hook has its original span and follows the actual lower leg',
               )
-              continue
             }
             const hip = bear.nodes[shin.parent].parent,
               front = bear.nodes[hip - 1],
               back = bear.nodes[hip + 1]
             const fx = front.x - back.x,
               fy = front.y - back.y,
-              side = i ? 1 : -1
+              side = i % 2 ? 1 : -1
             for (const [x, y] of [hook.tip, hook.spur]) {
-              assert((x - tip.x) * fx + (y - tip.y) * fy > 0, 'hook points towards the head')
               assert(side * ((y - tip.y) * fx - (x - tip.x) * fy) > 0, 'hook points away from the body')
               for (let k = 1; k < SPINE; k++) {
                 const a = bear.nodes[k - 1],

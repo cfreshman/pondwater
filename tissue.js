@@ -41,9 +41,11 @@ uniform vec4 feedingSite;
 uniform vec4 cytoplasm[${CYTOPLASM_GRAINS}];
 uniform vec2 current;
 uniform float markings, golden;
+uniform bool darkfield;
 const float CILIATE=0., DIATOM=1., DESMID=2., AMOEBA=3., WORM=4., BEAR=5., FLAGELLATE=6., BELL=7.;
 ${opticalNoise}
 ${pigmentGrain}
+${darkfieldOptics}
 // Fraction of a pixel covered by a thin line, including unresolved filaments.
 float lineCoverage(float distanceToAxis,float width,float pixelWidth){
   float hi=clamp(.5+(.5*width-distanceToAxis)/pixelWidth,0.,1.);
@@ -485,6 +487,30 @@ void main(){
     transmission=mix(transmission,thread,filament);
     coverage=mix(coverage,1.,filament);
   }
+  if(darkfield){
+    // Interfaces and resolved internal structures redirect side light into
+    // the objective. Clear cytoplasm stays transparent over other specimens.
+    float micro=textureStrength*(.24*lenses+.12*core)+abs(granularRelief)*.80;
+    float surfaceRim=shell*(.37+.33*abs(oblique))*(1.-.22*focus);
+    float interiorLight=dot(transmission,vec3(.25,.59,.16));
+    float reliefEdge=min(.68,length(vec2(dFdx(interiorLight),dFdy(interiorLight)))/max(.26,pixelWidth));
+    float slopeLight=clamp(length(slope)*.85,0.,.27)*inside;
+    float flank=exp(min(d,0.)/(.55+.075*anatomy.y))*inside*(.11+.10*oblique);
+    float grainLight=chamber*smoothstep(.40,.76,grain)*(.055+.10*slow)*inside;
+    vec3 scattered=scatteredMaterial(transmission,reliefEdge+micro);
+    scattered+=vec3(.78,.84,.78)*(surfaceRim+flank+slopeLight+grainLight+.63*micro+.16*reliefEdge);
+    if(anatomy.w==BEAR){
+      float folds=pow(.5+.5*cos((axial-.045)*25.76+.44*p.y),12.);
+      scattered+=vec3(.61,.65,.55)*folds*chamber*(.17+.20*smoothstep(.10,.37,abs(p.y)))*(.40+.60*grain);
+    }
+    if(filament>0.){
+      float loss=1.-exp(-.054*filamentHeight*filamentHeight);
+      float shaft=lineCoverage(filamentAxis,.52,filamentPixel+.50*loss);
+      scattered=mix(scattered,vec3(.78,.83,.63)*shaft*(.79-.46*loss),filament);
+    }
+    pixel=scatteringExposure(scattered,coverage*visibility);
+    return;
+  }
   vec3 field=texture(slide,screenUV).rgb;
   vec3 change=clamp(field*transmission,0.,1.)-field;
   vec3 need=max(-change/max(field,vec3(.001)),change/max(1.-field,vec3(.001)));
@@ -530,6 +556,7 @@ class Tissue extends SlideOptics {
       'visibility',
       'markings',
       'golden',
+      'darkfield',
     ])
       this.u[name] = gl.getUniformLocation(program, name)
     const buffer = gl.createBuffer()
@@ -551,16 +578,22 @@ class Tissue extends SlideOptics {
   viewport() {
     this.gl.viewport(0, 0, this.gl.drawingBufferWidth, this.gl.drawingBufferHeight)
   }
-  draw(pond, view) {
+  exposeDarkPlate(surface, pond, view) {
+    this.darkPlate ||= new DarkfieldPlate(this.gl)
+    this.darkPlate.expose(surface, this.tex, pond.seed, view)
+  }
+  draw(pond, view, darkfield = false) {
     const gl = this.gl,
       u = this.u
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
-    this.particles.draw(pond, view)
-    if (pond.volvox?.length) this.volvox.draw(pond.volvox, pond, view)
+    gl.blendFuncSeparate(darkfield ? gl.ONE : gl.SRC_ALPHA, darkfield ? gl.ONE_MINUS_SRC_COLOR : gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    this.particles.draw(pond, view, darkfield)
+    if (pond.volvox?.length) this.volvox.draw(pond.volvox, pond, view, darkfield)
     gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
     gl.uniform2f(u.viewSize, view.width, view.height)
+    gl.uniform1i(u.darkfield, darkfield)
     for (const group of [pond.remnants, pond.cells])
       for (const c of group) {
         const count = opticalNodeCount(c)

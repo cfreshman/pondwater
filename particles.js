@@ -56,6 +56,7 @@ in vec2 local;
 flat in vec2 radius;
 flat in float stroke, bacterium;
 flat in vec4 fill,rim;
+uniform bool darkfield;
 out vec4 pixel;
 void main(){
   vec2 q=local/radius;
@@ -73,6 +74,12 @@ void main(){
     interior*=.84+.28*max(0.,1.-dot(q,q));
   }
   float alpha=line+interior*(1.-line);
+  if(darkfield){
+    vec3 color=bacterium>.5 ? vec3(.63,.73,.59) : normalize(fill.rgb+vec3(.04))*.81;
+    vec3 scatter=color*interior*(bacterium>.5?.56:.61)+vec3(.69,.75,.64)*line*.63;
+    pixel=vec4(scatter,max(scatter.r,max(scatter.g,scatter.b)));
+    return;
+  }
   pixel=vec4((rim.rgb*line+material*interior*(1.-line))/max(.00001,alpha),alpha);
 }`
 
@@ -105,6 +112,7 @@ class ParticleLayer {
     }
     this.view = gl.getUniformLocation(this.program, 'view')
     this.pixel = gl.getUniformLocation(this.program, 'worldPixel')
+    this.darkfield = gl.getUniformLocation(this.program, 'darkfield')
     this.capacity = 0
     gl.bindVertexArray(null)
   }
@@ -131,7 +139,7 @@ class ParticleLayer {
     b[j + 7] = Math.round(rimAlpha * 255)
   }
 
-  draw(pond, view) {
+  draw(pond, view, darkfield = false) {
     const gl = this.gl,
       needed = (pond.microbes?.agents.length || 0) + pond.silt.length + pond.food.length * 2
     if (!needed) return
@@ -191,6 +199,7 @@ class ParticleLayer {
     }
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.bytes, 0, this.count * 36)
     gl.useProgram(this.program)
+    gl.uniform1i(this.darkfield, darkfield)
     gl.bindVertexArray(this.vao)
     gl.uniform4f(this.view, view.left, view.top, view.width, view.height)
     gl.uniform1f(

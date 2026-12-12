@@ -34,6 +34,17 @@
       text-underline-offset: 2px;
       text-shadow: 0 0 3px #e3e5da;
     }
+    .illumination {
+      position: fixed; left: env(safe-area-inset-left, 0px); bottom: env(safe-area-inset-bottom, 0px);
+      z-index: 1; padding-left: 12px; border: 0; background: transparent;
+      text-decoration: underline; cursor: pointer; touch-action: manipulation;
+    }
+    #dark-substrate { display: none; }
+    html.darkfield #substrate { visibility: hidden; }
+    html.darkfield #dark-substrate { display: block; }
+    html.darkfield #slide-field { isolation: isolate; }
+    html.darkfield #water, html.darkfield #tissue { mix-blend-mode: screen; }
+    html.darkfield .corner-link { color: #ced2bc; text-shadow: 0 0 3px #000; }
     .credit { padding-right: 12px; }
     .new-slide { touch-action: manipulation; }
     .corner-link:focus-visible { outline: 2px solid currentColor; outline-offset: -6px; }
@@ -46,6 +57,7 @@
   <script defer src="optics.js"></script>
   <script defer src="particles.js"></script>
   <script defer src="brightfield.js"></script>
+  <script defer src="darkfield.js"></script>
   <script defer src="volvox-optics.js"></script>
   <script defer src="tissue.js"></script>
   <script defer src="frames.js"></script>
@@ -56,11 +68,13 @@
   <main role="img" aria-label="A living drop of pond water seen through a microscope">
     <div id="slide-field">
       <canvas id="substrate" aria-hidden="true"></canvas>
+      <canvas id="dark-substrate" aria-hidden="true"></canvas>
       <canvas id="water" aria-hidden="true"></canvas>
       <canvas id="tissue" aria-hidden="true"></canvas>
     </div>
     <div id="slide-cover" aria-hidden="true" hidden></div>
   </main>
+  <button type="button" class="corner-link illumination">darkfield</button>
   <div class="slide-links">
     <a class="corner-link new-slide" href="">new slide</a>
     <a class="corner-link credit" href="https://freshman.dev/">freshman.dev</a>

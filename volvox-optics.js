@@ -44,8 +44,10 @@ flat in float blur,tone,material,surfaceLight;
 uniform sampler2D slide;
 uniform mat3 basis;
 uniform float pixelWidth;
+uniform bool darkfield;
 out vec4 pixel;
 ${opticalNoise}
+${darkfieldOptics}
 void main(){
   vec2 q=local/axes;
   float radial=length(q), r=axes.y;
@@ -58,6 +60,7 @@ void main(){
   float face=dot(q,light)/max(.001,radial);
   float returned=0.;
   vec3 tau=vec3(0.);
+  vec3 scatter=vec3(0.);
   if(material<1.5){
     float width=sqrt(.12+aa*aa+.36*blur*blur);
     float wall=.36/width*exp(-.5*distance*distance/(width*width));
@@ -65,6 +68,7 @@ void main(){
     if(material<.5){
       tau=vec3(.006,.004,.011)*thickness+vec3(.17,.18,.13)*wall;
       returned=.095*face*wall;
+      if(darkfield)scatter=vec3(.47,.61,.20)*wall*(.42+.18*face)+vec3(.014,.021,.003)*thickness;
     }else{
       // The developing spheroid has a clear sleeve around folded, pigmented
       // tissue. Register the folds to its near surface even as the colony turns.
@@ -78,6 +82,10 @@ void main(){
       float diffuse=soft*.38*(1.-.32*tone);
       tau=vec3(.83,.66,1.33)*mix(diffuse,developing,detail)+vec3(.19,.20,.14)*wall;
       returned=.105*face*wall;
+      if(darkfield){
+        float interior=sleeve*(.28+.53*thickness)*(.56+.36*fold+.17*speck);
+        scatter=vec3(.60,.80,.13)*interior+vec3(.86,.92,.40)*wall*(.52+.19*face);
+      }
     }
   }else{
     // A slightly eccentric chloroplast leaves a clear rim towards the
@@ -95,7 +103,14 @@ void main(){
     float wall=.15/width*exp(-.5*distance*distance/(width*width))*resolved;
     tau+=vec3(.43,.46,.36)*wall*(.90-.38*face);
     returned=wall*.105*max(0.,face);
+    if(darkfield){
+      vec3 plastidLight=mix(vec3(.49,.72,.14),vec3(.77,.91,.27),tone);
+      float lumenLight=sharp*clear*plastid*(.11+.16*max(0.,face));
+      scatter=plastidLight*(1.-exp(-1.8*mass))+surfaceLight*vec3(.91,.95,.61)*(wall*(.39+.20*face)+lumenLight);
+      if(material>2.5)scatter*=.58+.13*surfaceLight;
+    }
   }
+  if(darkfield){pixel=scatteringExposure(scatter,1.);return;}
   vec3 trans=exp(-tau)+returned;
   vec3 field=texture(slide,screenUV).rgb;
   vec3 delta=clamp(field*trans,0.,1.)-field;
@@ -131,11 +146,11 @@ class VolvoxLayer {
       this.slots.push({ at, size, offset })
     }
     this.u = {}
-    for (const name of ['basis', 'center', 'view', 'pixelWidth'])
+    for (const name of ['basis', 'center', 'view', 'pixelWidth', 'darkfield'])
       this.u[name] = gl.getUniformLocation(this.program, name)
   }
 
-  draw(colonies, pond, view) {
+  draw(colonies, pond, view, darkfield = false) {
     const gl = this.gl,
       u = this.u
     gl.useProgram(this.program)
@@ -153,6 +168,7 @@ class VolvoxLayer {
       gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW)
     }
     gl.uniform4f(u.view, view.left, view.top, view.width, view.height)
+    gl.uniform1i(u.darkfield, darkfield)
     gl.uniform1f(
       u.pixelWidth,
       Math.max(view.width / gl.drawingBufferWidth, view.height / gl.drawingBufferHeight),
@@ -184,14 +200,28 @@ class VolvoxLayer {
 // The Canvas path projects the same cells. Reuse small transmission profiles
 // across specimens and frames; the live orientation and focal distance vary.
 const volvoxStamps = new Map()
-function volvoxStamp(kind, tone, softness) {
-  const key = kind * 32 + tone * 8 + softness
+function volvoxStamp(kind, tone, softness, darkfield) {
+  const key = (darkfield ? 128 : 0) + kind * 32 + tone * 8 + softness
   if (volvoxStamps.has(key)) return volvoxStamps.get(key)
   const image = slideCanvas()
   image.width = image.height = 64
   const ctx = image.getContext('2d'),
     grad = ctx.createRadialGradient(30, 31, 0, 32, 32, 31)
-  if (kind === VOLVOX_MATRIX || kind === VOLVOX_DAUGHTER) {
+  if (darkfield && kind === VOLVOX_MATRIX) {
+    grad.addColorStop(0, 'rgba(117,151,43,.023)')
+    grad.addColorStop(.92, 'rgba(106,141,40,.037)')
+    grad.addColorStop(.976, 'rgba(173,198,78,.29)')
+  } else if (darkfield && kind === VOLVOX_DAUGHTER) {
+    grad.addColorStop(0, 'rgba(166,198,53,.67)')
+    grad.addColorStop(.77, 'rgba(143,175,41,.63)')
+    grad.addColorStop(.90, 'rgba(95,122,32,.31)')
+    grad.addColorStop(.96, 'rgba(204,220,104,.66)')
+  } else if (darkfield) {
+    grad.addColorStop(0, 'rgba(164,196,52,.76)')
+    grad.addColorStop(.39, 'rgba(197,219,77,.87)')
+    grad.addColorStop(.69, 'rgba(119,157,42,.65)')
+    grad.addColorStop(.89, 'rgba(231,238,154,.78)')
+  } else if (kind === VOLVOX_MATRIX || kind === VOLVOX_DAUGHTER) {
     const daughter = kind === VOLVOX_DAUGHTER
     grad.addColorStop(0, daughter ? 'rgba(125,146,53,.46)' : 'rgba(122,145,85,.014)')
     grad.addColorStop(0.88, daughter ? 'rgba(163,177,83,.28)' : 'rgba(122,145,85,.008)')
@@ -216,7 +246,7 @@ function volvoxStamp(kind, tone, softness) {
     ctx.fillStyle = cup
     ctx.fillRect(0, 0, 64, 64)
     ctx.globalCompositeOperation = 'source-over'
-    ctx.strokeStyle = 'rgba(79,82,52,' + 0.46 * resolved + ')'
+    ctx.strokeStyle = darkfield ? 'rgba(235,239,174,' + .54*resolved + ')' : 'rgba(79,82,52,' + 0.46 * resolved + ')'
     ctx.lineWidth = 1.7
     ctx.beginPath()
     ctx.ellipse(32, 32, 28, 27, 0, 0.15, 4.25)
@@ -227,11 +257,11 @@ function volvoxStamp(kind, tone, softness) {
 }
 
 const canvasVolvoxBasis = new Float32Array(9)
-function drawVolvox2D(ctx, c, pond, view) {
+function drawVolvox2D(ctx, c, pond, view, darkfield = false) {
   const b = volvoxBasis(c, canvasVolvoxBasis),
     v = c.vertices
   ctx.save()
-  ctx.globalCompositeOperation = 'multiply'
+  ctx.globalCompositeOperation = darkfield ? 'screen' : 'multiply'
   const opacity = ctx.globalAlpha
   aroundEdges(
     c.x,
@@ -261,6 +291,7 @@ function drawVolvox2D(ctx, c, pond, view) {
           kind,
           Math.min(3, Math.floor(v[i + 7] * 4)),
           Math.min(7, Math.round(soft * 4)),
+          darkfield,
         )
         if (kind >= VOLVOX_CELL && soft < 1.1) {
           const nx = b[0] * v[i + 4] + b[3] * v[i + 5] + b[6] * v[i + 6],
