@@ -16,7 +16,7 @@ function asset(name, content) {
 
 const html = source('index.html')
 const scripts = [...html.matchAll(/<script defer src="([^"]+\.js)"><\/script>/g)].map((match) => match[1])
-const entries = ['slides.js', 'main.js']
+const entries = ['slides.js', 'inspection.js', 'main.js']
 const bundle = (files) => files.map(source).join('\n;\n')
 // Both contexts load the same version of the rendering and simulation code.
 const core = asset('pond-core.js', bundle(scripts.filter((name) => !entries.includes(name))))

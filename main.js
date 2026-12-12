@@ -7,6 +7,7 @@ const substrate = document.getElementById('substrate')
 const waterCanvas = document.getElementById('water')
 const tissueCanvas = document.getElementById('tissue')
 const stage = document.querySelector('main')
+const inspection = new Inspection(stage)
 const slideField = document.getElementById('slide-field')
 const slideCover = document.getElementById('slide-cover')
 const ground = substrate.getContext('2d', { alpha: false })
@@ -101,6 +102,7 @@ document.querySelector('.new-slide').addEventListener('click', (event) => {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
   event.preventDefault()
   if (!view || slideChange !== 'idle') return
+  inspection.clearSlide()
   // Start moving on this tap. Preparing a pond never runs on the input path.
   slideChange = 'leaving'
   wipeSlide(true, () =>
@@ -157,6 +159,7 @@ function paint(scene = pond) {
   if (!(darkfield ? darkPlateReady : brightPlateReady)) exposeField()
   drawSlide(water, scene, Boolean(tissue), view, substrate, darkfield)
   if (tissue) tissue.draw(scene, view, darkfield)
+  if (slideChange !== 'leaving' && slideChange !== 'covered') inspection.present(scene, darkfield)
 }
 
 function drawField(field) {
@@ -172,6 +175,7 @@ function fit() {
   if (!rect.width || !rect.height || key === resizeKey) return
   resizeKey = key
   view = slideView(rect.width, rect.height, phone)
+  inspection.fit(rect, view)
   const { width: w, height: h } = view
   if (pond && Math.abs(pond.width - w) + Math.abs(pond.height - h) > 1e-6) pond.resize(w, h)
   const ratio = drawingRatio(rect.width, rect.height, dpr)
@@ -210,7 +214,7 @@ function presentSlide() {
 function animate(now) {
   if (document.hidden) return
   const elapsed = lastTime === null ? displayTime : now - lastTime
-  if (lastTime !== null) remainder += Math.min(0.24, elapsed / 1000)
+  if (lastTime !== null) remainder += Math.min(0.24, elapsed / 1000) * (inspection.selected ? 0.25 : 1)
   lastTime = now
   const steps = Math.floor((remainder + 1e-9) / stepTime)
   for (let i = 0; i < steps; i++) {

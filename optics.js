@@ -932,6 +932,27 @@ function* substratePasses(ctx, pond, optics, view, keepOnGPU = false, darkfield 
   soft.width = soft.height = 0
 }
 
+function traceStalk(path, c, pond) {
+  const wx = offset(c.stalk.x - c.x, pond.width),
+    wy = offset(c.stalk.y - c.y, pond.height)
+  const ax = wx * c.cos + wy * c.sin,
+    ay = wy * c.cos - wx * c.sin,
+    base = c.nodes[SPINE - 1]
+  const dx = base.x - ax,
+    dy = base.y - ay,
+    d = Math.max(0.1, Math.hypot(dx, dy))
+  for (let i = 0; i <= 32; i++) {
+    const u = i / 32,
+      coil =
+        Math.sin(u * Math.PI) *
+        (c.stalk.contract * 2.5 * Math.sin(u * 31) + 0.8 * Math.sin(u * 4 + c.phase))
+    const px = ax + dx * u - (dy / d) * coil,
+      py = ay + dy * u + (dx / d) * coil
+    if (i) path.lineTo(px, py)
+    else path.moveTo(px, py)
+  }
+}
+
 function appendages(ctx, c, x, y, pond, darkfield = false) {
   ctx.save()
   ctx.translate(x, y)
@@ -1009,25 +1030,8 @@ function appendages(ctx, c, x, y, pond, darkfield = false) {
     ctx.stroke()
   }
   if (c.stalk) {
-    const wx = offset(c.stalk.x - c.x, pond.width),
-      wy = offset(c.stalk.y - c.y, pond.height)
-    const ax = wx * c.cos + wy * c.sin,
-      ay = wy * c.cos - wx * c.sin,
-      base = c.nodes[SPINE - 1]
-    const dx = base.x - ax,
-      dy = base.y - ay,
-      d = Math.max(0.1, Math.hypot(dx, dy))
     ctx.beginPath()
-    for (let i = 0; i <= 32; i++) {
-      const u = i / 32,
-        coil =
-          Math.sin(u * Math.PI) *
-          (c.stalk.contract * 2.5 * Math.sin(u * 31) + 0.8 * Math.sin(u * 4 + c.phase))
-      const px = ax + dx * u - (dy / d) * coil,
-        py = ay + dy * u + (dx / d) * coil
-      if (i) ctx.lineTo(px, py)
-      else ctx.moveTo(px, py)
-    }
+    traceStalk(ctx, c, pond)
     ctx.strokeStyle = darkfield ? 'rgba(167,183,145,.17)' : 'rgba(230,231,207,.8)'
     ctx.lineWidth = 1.7
     ctx.stroke()
@@ -1455,31 +1459,8 @@ function drawRim2D(ctx, c, hull, darkfield) {
   ctx.drawImage(tissueRimCanvas, 0, 0, w, h, left, top, w / scale, h / scale)
 }
 
-// Draw the optical silhouette from the current pose when WebGL is unavailable.
-function drawTissue2D(ctx, c, x, y, darkfield = false) {
-  ctx.save()
-  if (c.plan.flag && !darkfield) ctx.globalCompositeOperation = 'multiply'
-  ctx.translate(x, y)
-  ctx.rotate(c.angle)
-  if (c.plan.flag && c.tail.length) {
-    // The filament transmits the same substrate as the body. A subpixel
-    // shaft needs a line profile of its own; a full body rim is too wide.
-    ctx.save()
-    const opacity = ctx.globalAlpha
-    ctx.strokeStyle = darkfield ? 'rgba(217,222,167,.83)' : 'rgba(98,94,68,.72)'
-    ctx.lineWidth = 0.45
-    for (let i = 1; i < c.tail.length; i++) {
-      const a = c.tail[i - 1],
-        b = c.tail[i],
-        z = (a.z + b.z) * 0.5
-      ctx.globalAlpha = opacity * (0.2 + 0.53 * Math.exp(-0.054 * z * z))
-      ctx.beginPath()
-      ctx.moveTo(a.x, a.y)
-      ctx.lineTo(b.x, b.y)
-      ctx.stroke()
-    }
-    ctx.restore()
-  }
+// Both inspection and the Canvas renderer follow the displayed pose.
+function tissueOutline(c) {
   const hull = new Path2D()
   let perimeter
   if (c.plan.worm) {
@@ -1526,6 +1507,35 @@ function drawTissue2D(ctx, c, x, y, darkfield = false) {
       hull.lineTo(a.x + nx * a.r, a.y + ny * a.r)
       hull.closePath()
     }
+  return { hull, perimeter }
+}
+
+// Draw the optical silhouette from the current pose when WebGL is unavailable.
+function drawTissue2D(ctx, c, x, y, darkfield = false) {
+  ctx.save()
+  if (c.plan.flag && !darkfield) ctx.globalCompositeOperation = 'multiply'
+  ctx.translate(x, y)
+  ctx.rotate(c.angle)
+  if (c.plan.flag && c.tail.length) {
+    // The filament transmits the same substrate as the body. A subpixel
+    // shaft needs a line profile of its own; a full body rim is too wide.
+    ctx.save()
+    const opacity = ctx.globalAlpha
+    ctx.strokeStyle = darkfield ? 'rgba(217,222,167,.83)' : 'rgba(98,94,68,.72)'
+    ctx.lineWidth = 0.45
+    for (let i = 1; i < c.tail.length; i++) {
+      const a = c.tail[i - 1],
+        b = c.tail[i],
+        z = (a.z + b.z) * 0.5
+      ctx.globalAlpha = opacity * (0.2 + 0.53 * Math.exp(-0.054 * z * z))
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(b.x, b.y)
+      ctx.stroke()
+    }
+    ctx.restore()
+  }
+  const { hull, perimeter } = tissueOutline(c)
   drawRim2D(ctx, c, hull, darkfield)
   ctx.save()
   const tone = ctx.createLinearGradient(0, -c.width * 0.53, 0, c.width * 0.56)
