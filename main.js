@@ -134,7 +134,7 @@ function paint(scene = pond) {
     if (darkSubstrate.width !== substrate.width) darkSubstrate.width = substrate.width
     if (darkSubstrate.height !== substrate.height) darkSubstrate.height = substrate.height
     if (tissue) tissue.exposeDarkPlate(darkSubstrate, pond, view)
-    else scatterRaster(substrate, darkSubstrate, substrate.width / view.width, false)
+    else scatterRaster(substrate, darkSubstrate, substrate.width / view.width, 'plate')
     darkPlateReady = true
   }
   drawSlide(water, scene, Boolean(tissue), view, substrate, darkfield)

@@ -27,3 +27,25 @@ test('a clear material adds no light and a golden plastid scatters warm light', 
   assert.deepEqual(Array.from(pixels.slice(0, 4)), [0, 0, 0, 255])
   assert(pixels[12] > pixels[13] && pixels[13] > pixels[14] && pixels[14] > 0)
 })
+
+test('plant exposure lifts green and amber edges selectively, leaving neutral debris alone', () => {
+  const sample = new Uint8ClampedArray(20 * 4)
+  for (let x = 0; x < 20; x++) {
+    sample.set([255, 255, 255, 255], 4 * x)
+  }
+  sample.set([133, 133, 133, 255], 8)
+  for (let x = 6; x < 11; x++) sample.set([70, 113, 24, 255], x * 4)
+  for (let x = 12; x < 18; x++) sample.set([155, 103, 32, 255], x * 4)
+  const original = sample.slice(), halo = new Uint8ClampedArray(sample.length)
+  scatterPixels(original, 20, 1, 1, true)
+  scatterPixels(sample, 20, 1, 1, true, halo)
+
+  assert.deepEqual(sample.slice(0, 16), original.slice(0, 16))
+  assert(halo.slice(0, 16).every((value) => value === 0))
+  const green = 6 * 4, gold = 12 * 4
+  assert(sample[green + 1] > original[green + 1])
+  assert(sample[green + 1] > sample[green] && sample[green] > sample[green + 2])
+  assert(sample[gold] > original[gold] && sample[gold] > sample[gold + 1])
+  assert(halo[green + 1] > halo[green] && halo[gold] > halo[gold + 1])
+  assert(sample[8 * 4 + 1] <= original[8 * 4 + 1], 'flat areas retain a darker body')
+})

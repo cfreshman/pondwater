@@ -1202,7 +1202,7 @@ function drawAnatomy2D(ctx, c, darkfield) {
     }
   } else if (c.plan.flag) {
     const section = flagellateSection(c)
-    ctx.drawImage(darkfield ? darkArtwork(section, section.width / L) : section, -0.51 * L, -0.53 * W, 1.02 * L, 1.06 * W)
+    ctx.drawImage(darkfield ? darkArtwork(section, section.width / L, 'cell') : section, -0.51 * L, -0.53 * W, 1.02 * L, 1.06 * W)
   } else if (c.plan.slipper) {
     body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(126,127,102,.42)', -0.13)
     for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)', 0, true)
@@ -1571,7 +1571,7 @@ function drawLooseBed(ctx, b, x, y, ratio, darkfield) {
     cached = plantArtwork(b, ratio, g.left - 5, g.top - 5, g.right + 5, g.bottom + 5)
     looseArtwork.set(source, cached)
   }
-  if (darkfield) cached.dark ||= { ...cached, canvas: darkArtwork(cached.canvas, ratio) }
+  if (darkfield) cached.dark ||= { ...cached, canvas: darkArtwork(cached.canvas, ratio, 'plant') }
   placePlant(ctx, b, x, y, darkfield ? cached.dark : cached)
 }
 
