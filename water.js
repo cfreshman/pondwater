@@ -488,10 +488,18 @@ class Pond {
       }))
     }
     this.sourceLineages = []
+    // Moving a lineage to a sharp plant shouldn't reroll the other species.
+    const chooseHost = randomStream(this.seed ^ 0x19574ef)
+    let hosts
     const sources = 3 + poisson(6.1 * Math.sqrt(sampleFraction) * plankton ** 0.25, r)
     for (let lineage = 0; lineage < sources; lineage++) {
-      const { bed, habitat } = weightedSample(sites, r)
-      const { form } = weightedSample(pools[habitat], r)
+      let { bed, habitat } = weightedSample(sites, r)
+      let { form } = weightedSample(pools[habitat], r)
+      if (form === 'bell' && !focusedPlant(bed)) {
+        hosts ||= sites.filter((s) => focusedPlant(s.bed))
+        if (hosts.length) bed = weightedSample(hosts, chooseHost).bed
+        else form = weightedSample(pools[habitat].filter((s) => s.form !== 'bell'), chooseHost).form
+      }
       this.sourceLineages.push({ genes: founderGenes(r, form), lineage, bed, weight: 0.45 + 1.9 * r() ** 2 })
     }
 
@@ -510,7 +518,8 @@ class Pond {
         plan = bodyPlan(variant)
       if (area && area + plan.area > budget) continue
       const nearBed = bed && (plan.bell || r() < 0.74)
-      const point = nearBed ? bedPoint(bed, r) : { x: r() * this.width, y: r() * this.height }
+      const point = nearBed ? bedPoint(bed, r, plan.bell) : { x: r() * this.width, y: r() * this.height }
+      if (!point) continue
       if (nearBed && !plan.bell) {
         const spread = 32 + plan.length * 1.65
         point.x += (r() - r()) * spread
@@ -566,6 +575,8 @@ class Pond {
   }
 
   spawn(g, x, y, generation, lineage, age = 0, p = bodyPlan(g), bed = null) {
+    const anchor = p.bell ? bellAnchor(bed, x, y) : null
+    if (p.bell && !anchor) return null
     const r = this.random,
       { length: L, breadth, area, reserve } = p
     const c = {
@@ -626,28 +637,21 @@ class Pond {
     c.weights = Float64Array.from(c.nodes.slice(0, c.nodeCount), (n) => n.r * n.r)
     const total = c.weights.reduce((a, b) => a + b, 0)
     for (let i = 0; i < c.nodeCount; i++) c.weights[i] /= total
-    if (p.bell) this.settleBell(c, bed, x, y)
+    if (anchor) this.settleBell(c, anchor)
     this.cells.push(c)
     return c
   }
 
-  settleBell(c, bed, x, y) {
+  settleBell(c, anchor) {
+    const { x, y } = bedToWorld(anchor.bed, anchor.localX, anchor.localY)
     const length = c.adultLength * (0.7 + 0.85 * this.random())
     c.stalk = {
+      ...anchor,
       x: wrap(x, this.width),
       y: wrap(y, this.height),
       length,
       contract: 0,
       restAngle: c.angle,
-      bed,
-    }
-    if (bed) {
-      const dx = x - bed.x,
-        dy = y - bed.y,
-        co = Math.cos(bed.angle),
-        si = Math.sin(bed.angle)
-      c.stalk.localX = dx * co + dy * si
-      c.stalk.localY = dy * co - dx * si
     }
     c.x = wrap(x + c.cos * (length + c.length * 0.46), this.width)
     c.y = wrap(y + c.sin * (length + c.length * 0.46), this.height)
@@ -720,7 +724,11 @@ class Pond {
     const donor = weightedSample(this.sourceLineages, r)
     const genes = inherit(donor.genes, r),
       plan = bodyPlan(genes)
-    const { x, y } = donor.bed ? bedPoint(donor.bed, r) : { x: r() * this.width, y: r() * this.height }
+    const point = donor.bed ? bedPoint(donor.bed, r, plan.bell) : { x: r() * this.width, y: r() * this.height }
+    if (!point) return
+    const { x, y } = point
+    const anchor = plan.bell ? bellAnchor(donor.bed, x, y) : null
+    if (plan.bell && !anchor) return
     this.food.push({
       x: wrap(x, this.width),
       y: wrap(y, this.height),
@@ -729,8 +737,17 @@ class Pond {
       chemistry: genes.diet,
       detritus: true,
       value: plan.reserve * (TISSUE + 0.42),
-      resting: { genes, plan, lineage: donor.lineage, hatchAt: this.time + 16 + r() * 37 },
+      resting: {
+        genes, plan, lineage: donor.lineage, hatchAt: this.time + 16 + r() * 37, anchor,
+      },
     })
+  }
+
+  positionRestingStage(f) {
+    const { bed, localX, localY } = f.resting.anchor
+    const point = bedToWorld(bed, localX, localY)
+    f.x = wrap(point.x, this.width)
+    f.y = wrap(point.y, this.height)
   }
 
   hatchRestingStages(area, budget) {
@@ -743,7 +760,10 @@ class Pond {
         continue
       }
       if (this.time < stage.hatchAt || area + stage.plan.area > budget || this.cells.length >= 60) continue
-      const young = this.spawn(stage.genes, f.x, f.y, 1, stage.lineage, 0, stage.plan)
+      const a = stage.anchor
+      const site = a ? bedToWorld(a.bed, a.localX, a.localY) : f
+      const young = this.spawn(stage.genes, site.x, site.y, 1, stage.lineage, 0, stage.plan, a?.bed)
+      if (!young) continue
       young.energy = f.value - cost
       area += young.area
       f.value = 0
@@ -1364,10 +1384,14 @@ class Pond {
       c.splitIn = 0
       return 0
     }
-    const base = c.stalk?.bed ? bedToWorld(c.stalk.bed, c.stalk.localX, c.stalk.localY) : c.stalk
+    const base = c.stalk && bedToWorld(c.stalk.bed, c.stalk.localX, c.stalk.localY)
     const x = base ? base.x + nx * 3 : c.x + nx * c.width * 0.48
     const y = base ? base.y + ny * 3 : c.y + ny * c.width * 0.48
     const child = this.spawn(g, x, y, c.generation + 1, c.lineage, 0, plan, c.stalk?.bed)
+    if (!child) {
+      c.splitIn = 0
+      return 0
+    }
     child.energy = available * 0.47
     c.energy = available * 0.51
     c.x = wrap(c.x - nx * c.width * 0.34, this.width)
@@ -1403,6 +1427,10 @@ class Pond {
     }
     for (const particles of [this.food, this.silt])
       for (const f of particles) {
+        if (f.resting?.anchor) {
+          this.positionRestingStage(f)
+          continue
+        }
         const v = this.fluid.sample(f.x, f.y, this.scratch)
         const wiggle = particles === this.silt ? 0.73 / Math.sqrt(f.r + 0.1) : 0.21 / Math.sqrt(f.value + 0.1)
         f.x = wrap(f.x + v.x * dt + (this.random() - 0.5) * wiggle * Math.sqrt(dt), this.width)
@@ -1496,6 +1524,7 @@ class Pond {
           }
     this.width = w
     this.height = h
+    for (const f of this.food) if (f.resting?.anchor) this.positionRestingStage(f)
     this.fluid = new Fluid(w, h)
     this.microbes?.bind(this)
   }

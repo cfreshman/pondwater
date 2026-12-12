@@ -32,6 +32,10 @@ const {
   bedImages,
   plantDistance,
   plantHeight,
+  makePlant,
+  bedToWorld,
+  focusedPlant,
+  offset,
   wormSpineTangents,
   traceWormOutline,
   appendages,
@@ -47,14 +51,19 @@ const {
   volvoxBasis,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES,streamCytoplasm,seedVolvox,swimVolvox,settleVolvoxContact,separateVolvox,volvoxBasis}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,makePlant,bedToWorld,focusedPlant,offset,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES,streamCytoplasm,seedVolvox,swimVolvox,settleVolvoxContact,separateVolvox,volvoxBasis}',
 )()
 
 function specimen(pond, form, heading, lineage) {
   const genes = founderGenes(randomStream(260 + lineage), form)
   genes.size = 0.55
   genes.jaw = form === 'worm' || form === 'tardigrade' ? 0.99 : 0
-  const c = pond.spawn(genes, 400, 250, 0, lineage, 32)
+  const bed = form === 'bell' ? makePlant('fragment', 400, 250, 64, 0, false, randomStream(1)) : null
+  if (bed) {
+    bed.z = bed.dzdx = bed.dzdy = 0
+    pond.beds.push(bed)
+  }
+  const c = pond.spawn(genes, 400, 250, 0, lineage, 32, undefined, bed)
   c.angle = heading
   shapeCell(c, 0)
   updateHull(c)
@@ -211,6 +220,7 @@ test('drops sample distinct communities, with every common form sometimes absent
         assert.equal(c.tail.length > 0, form === 'flagellate')
         if (c.tail.length) assert(c.adultLength <= 31)
         if (c.plan.bear) continue
+        if (c.plan.bell) assertFocusedBell(p, c)
         assert.equal(p.sourceLineages[c.lineage].genes.form, form)
         counts.set(form, (counts.get(form) || 0) + 1)
         area += c.area
@@ -251,6 +261,66 @@ test('drops sample distinct communities, with every common form sometimes absent
       'vegetation and swimmers can vary independently',
     )
   }
+})
+
+function assertFocusedBell(pond, cell) {
+  const { bed, localX, localY, x, y } = cell.stalk
+  assert(pond.beds.includes(bed))
+  assert(['branch', 'thread', 'fragment', 'colonies', 'sheet'].includes(bed.kind))
+  assert(plantDistance(bed.shape, localX, localY, 1) <= 1e-7)
+  const site = bedToWorld(bed, localX, localY)
+  assert(Math.abs(site.z) <= 4 + 1e-8)
+  assert(Math.abs(offset(x - site.x, pond.width)) < 1e-7)
+  assert(Math.abs(offset(y - site.y, pond.height)) < 1e-7)
+}
+
+test('a tilted plant supports bells only along the portion crossing the focal plane', () => {
+  const pond = new Pond(1000, 560, 3)
+  const r = randomStream(169), genes = founderGenes(r, 'bell')
+  const bed = makePlant('fragment', 6, 15, 200, 0.32, true, r)
+  Object.assign(bed, { z: 9, dzdx: 0.12, dzdy: 0 })
+  pond.beds = [bed]
+  assert(focusedPlant(bed))
+  for (let i = 0; i < 20; i++) {
+    const point = bedPoint(bed, r, true)
+    const cell = pond.spawn(genes, point.x, point.y, 0, 0, 30, undefined, bed)
+    assertFocusedBell(pond, cell)
+  }
+  const other = { ...bed, z: 25 }
+  assert.equal(bedPoint(other, r, true), null)
+  assert(bedPoint(other, r), 'the background remains available for ordinary sampling')
+  for (const invalid of [null, other, { ...bed, kind: 'floc' }, { ...bed, kind: 'diatoms' }])
+    assert.equal(pond.spawn(genes, 6, 15, 0, 0, 0, undefined, invalid), null)
+})
+
+test('bell hatchlings and daughters stay on a focused plant through drift, resizing and wrapping', () => {
+  const pond = new Pond(1000, 560, 13)
+  const r = randomStream(72), genes = founderGenes(r, 'bell')
+  const bed = makePlant('fragment', 990, 555, 180, 0.35, true, r)
+  Object.assign(bed, { z: -6, dzdx: 0.12, dzdy: 0 })
+  pond.beds = [bed]
+  pond.cells = []
+  pond.food = []
+  pond.volvox = []
+  pond.sourceLineages = [{ genes, lineage: 0, bed, weight: 1 }]
+  pond.receiveRestingStage()
+  const f = pond.food[0]
+  bed.angle += 0.5
+  pond.step(1 / 30)
+  pond.resize(460, 800)
+  const site = bedToWorld(bed, f.resting.anchor.localX, f.resting.anchor.localY)
+  assert(Math.abs(offset(f.x - site.x, pond.width)) < 1e-7)
+  assert(Math.abs(offset(f.y - site.y, pond.height)) < 1e-7)
+  pond.time = f.resting.hatchAt + 1
+  pond.hatchRestingStages(0, Infinity)
+  const parent = pond.cells[0]
+  assertFocusedBell(pond, parent)
+  assert(Math.hypot(parent.stalk.x - f.x, parent.stalk.y - f.y) < 1e-7)
+  parent.energy = parent.reserve * 1.25
+  assert(pond.divide(parent, Infinity) > 0)
+  const daughter = pond.cells[1]
+  assertFocusedBell(pond, daughter)
+  assert.equal(daughter.stalk.bed, parent.stalk.bed)
 })
 
 test('neighboring bells can share a filament, and later hatchlings sample local lineages', () => {
@@ -1120,6 +1190,8 @@ test('an exhausted reserve never removes healthy tissue, including microscopic c
     assert.equal(c.health, health, kind)
     assert.deepEqual(Array.from(c.tissue), before)
   }
+  // Remove the bell's support before testing bacteria in water without nutrients.
+  p.beds = []
   const tiny = p.microbes.found(p, 10, 10)
   tiny.value = tiny.base * 0.55
   const reserve = tiny.value

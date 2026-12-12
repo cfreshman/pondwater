@@ -282,6 +282,69 @@ function plantHeight(bed, x, y) {
   return bed.z + x * bed.dzdx + y * bed.dzdy
 }
 
+// At |z| = 4, even the highest-density phone view has less than 0.2 px
+// of optical spread, below the blur threshold of both renderers.
+const bellFocusDepth = 4
+
+// Clip each tilted span to the focal band. A sharp end of a long strand
+// can support a bell even when the centre of the plant is out of focus.
+function focusedPlant(bed) {
+  if (!bed || bed.kind === 'floc' || bed.kind === 'diatoms') return null
+  const g = bed.shape
+  const middle = plantHeight(bed, (g.left + g.right) / 2, (g.top + g.bottom) / 2)
+  const spread = (Math.abs(bed.dzdx) * (g.right - g.left) + Math.abs(bed.dzdy) * (g.bottom - g.top)) / 2
+  if (Math.abs(middle) + spread <= bellFocusDepth) return g
+  if (Math.abs(middle) - spread > bellFocusDepth) return null
+  const spans = []
+  let area = 0, previous = 0
+  for (const s of g.spans) {
+    const occupied = s.endArea - previous
+    previous = s.endArea
+    const z = plantHeight(bed, s.x, s.y)
+    const dz = s.dx * bed.dzdx + s.dy * bed.dzdy
+    let start = 0, end = 1
+    if (Math.abs(dz) < 1e-9) {
+      if (Math.abs(z) > bellFocusDepth) continue
+    } else {
+      const center = -z / dz, half = bellFocusDepth / Math.abs(dz)
+      start = Math.max(0, center - half)
+      end = Math.min(1, center + half)
+      if (end <= start) continue
+    }
+    area += (end - start) * occupied
+    spans.push({
+      x: s.x + start * s.dx, y: s.y + start * s.dy,
+      dx: (end - start) * s.dx, dy: (end - start) * s.dy,
+      radius: s.radius, endArea: area,
+    })
+  }
+  return area ? { spans, area } : null
+}
+
+// Keep the foot in plant coordinates so it follows drift, rotation and wrapping.
+// A daughter or a point close to the focus boundary may need to move back
+// onto the nearest sharp part of the same plant.
+function bellAnchor(bed, x, y) {
+  const support = focusedPlant(bed)
+  if (!support) return null
+  const co = Math.cos(bed.angle), si = Math.sin(bed.angle)
+  const px = (x - bed.x) * co + (y - bed.y) * si
+  const py = (y - bed.y) * co - (x - bed.x) * si
+  let best = null, distance = Infinity
+  for (const s of support.spans) {
+    const t = clamp(((px - s.x) * s.dx + (py - s.y) * s.dy) / (s.dx ** 2 + s.dy ** 2 || 1), 0, 1)
+    const localX = s.x + t * s.dx, localY = s.y + t * s.dy
+    const gap = Math.hypot(px - localX, py - localY)
+    if (gap <= s.radius * 0.4 && Math.abs(plantHeight(bed, px, py)) <= bellFocusDepth)
+      return { bed, localX: px, localY: py }
+    if (gap <= distance) {
+      best = { bed, localX, localY }
+      distance = gap
+    }
+  }
+  return best
+}
+
 function sampleBeds(width, height, r, conditions) {
   const beds = [],
     short = Math.min(width, height),
@@ -343,9 +406,10 @@ function sampleBeds(width, height, r, conditions) {
   return beds
 }
 
-function bedPoint(bed, r) {
-  const g = bed.shape,
-    target = r() * g.area
+function bedPoint(bed, r, focused = false) {
+  const g = focused ? focusedPlant(bed) : bed.shape
+  if (!g) return null
+  const target = r() * g.area
   let lo = 0,
     hi = g.spans.length - 1
   while (lo < hi) {
