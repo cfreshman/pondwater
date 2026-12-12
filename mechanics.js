@@ -173,6 +173,7 @@ const FLAGELLUM_NODES = 21
 const BEAR_NODES = SPINE + 8 * 3
 const MEMBRANE_SAMPLES = 48
 const CYTOPLASM_GRAINS = 32
+const inclusionType = { crystal: 0, algae: 1, detritus: 2, vacuole: 3, nucleus: 4 }
 const MAX_NODES = Math.max(BEAR_NODES, MEMBRANE_SAMPLES + 1, SPINE + FLAGELLUM_NODES - 1)
 function joint() {
   return { x: 0, y: 0, z: 0, r: 0, parent: -1, vx: 0, vy: 0, vz: 0 }
@@ -269,20 +270,41 @@ function amoebaMembrane(pattern) {
       adaptation: 0.18,
       adhesion: 0.4,
       flux: 0,
+      fork: 0,
+      nextFork: 0,
+      sprout: 0,
     }
   })
   const area = sectors.reduce((sum, s, i) => sum + s.rest * sectors[(i + 1) % sectors.length].rest, 0)
-  const grains = Array.from({ length: CYTOPLASM_GRAINS }, () => {
+  const grains = Array.from({ length: CYTOPLASM_GRAINS }, (_, i) => {
     const angle = random() * TAU,
-      r = Math.sqrt(random()) * 0.91
+      r = Math.sqrt(random()) * (i < 2 ? 0.6 : 0.94)
+    const size = random(),
+      tint = random() * 2 - 1
+    const kind =
+      i === 0
+        ? inclusionType.vacuole
+        : i === 1
+          ? inclusionType.nucleus
+          : tint > 0.09
+            ? inclusionType.algae
+            : tint < -0.53
+              ? inclusionType.detritus
+              : inclusionType.crystal
     return {
       u: Math.cos(angle) * r,
       v: Math.sin(angle) * r,
       x: 0,
       y: 0,
       radius: 0,
-      size: 0.02 + 0.081 * random() ** 2.4,
-      tint: random() * 2 - 1,
+      size:
+        i < 2
+          ? 0.114 + 0.042 * size
+          : kind === inclusionType.algae
+            ? 0.034 + 0.104 * size ** 1.45
+            : 0.016 + 0.031 * size,
+      tint,
+      kind,
     }
   })
   const membrane = {
@@ -290,6 +312,7 @@ function amoebaMembrane(pattern) {
     area,
     random,
     grains,
+    wedgeAreas: new Float64Array(sectors.length + 1),
     flow: new Float64Array(6),
     streamX: 0,
     streamY: 0,
@@ -354,10 +377,15 @@ function softenCortex(m) {
   const left = 125 + 720 * r() ** 1.35,
     right = 125 + 720 * r() ** 1.35,
     amplitude = 0.68 + 1.08 * r()
+  const flank = (0.38 * (right - left)) / (right + left)
   for (const s of m.sectors) {
     const difference = 1 - (x * s.dx + y * s.dy)
     const width = x * s.dy - y * s.dx > 0 ? left : right
     s.softness = Math.min(2.3, s.softness + amplitude * Math.exp(-width * difference * difference))
+    if (difference < 0.18) {
+      const arc = x * s.dy - y * s.dx - flank
+      s.sprout = Math.min(0.74, s.sprout + 0.43 * amplitude * Math.exp((-arc * arc) / 0.021))
+    }
   }
 }
 
@@ -378,8 +406,19 @@ function streamCytoplasm(c, dt, R) {
   const m = c.membrane,
     ring = m.sectors,
     n = ring.length,
-    flow = m.flow
-  for (const g of m.grains) {
+    flow = m.flow,
+    area = m.wedgeAreas
+  // The polar sectors span unequal areas as fingers extend. Map the
+  // circulating material by cumulative triangle area, so a growing arm
+  // receives the corresponding volume of cytoplasm and its inclusions.
+  for (let i = 0; i < n; i++) {
+    const a = ring[i].surface,
+      b = ring[(i + 1) % n].surface
+    area[i + 1] = area[i] + a.x * b.y - a.y * b.x
+  }
+  const separation = 1 - Math.exp(-9 * dt)
+  for (let i = 0; i < m.grains.length; i++) {
+    const g = m.grains[i]
     // Harmonic flow into the locally expanding sectors. A stream function
     // that vanishes at the boundary turns the current along the cortex.
     let re = 1,
@@ -403,24 +442,76 @@ function streamCytoplasm(c, dt, R) {
       dv = (core * vy + 2 * g.u * psi) * speed
     g.u += du
     g.v += dv
+    // The nucleus and contractile vacuole take up space in the flowing material.
+    for (let j = 0; j < Math.min(2, i); j++) {
+      const other = m.grains[j],
+        dx = g.u - other.u,
+        dy = g.v - other.v
+      const gap = Math.hypot(dx, dy),
+        contact = g.size + other.size
+      if (gap > 0.0001 && gap < contact) {
+        const slide = (separation * (contact - gap)) / gap
+        g.u += dx * slide
+        g.v += dy * slide
+      }
+    }
     const radial = Math.hypot(g.u, g.v)
     if (radial > 0.965) {
       g.u *= 0.965 / radial
       g.v *= 0.965 / radial
     }
-    const f = wrap((Math.atan2(g.v, g.u) / TAU) * n, n),
-      i = Math.floor(f),
-      t = f - i
-    const a = ring[i],
-      b = ring[(i + 1) % n]
-    const ra = Math.hypot(a.surface.x, a.surface.y),
-      rb = Math.hypot(b.surface.x, b.surface.y)
+    const target = wrap(Math.atan2(g.v, g.u) / TAU, 1) * area[n]
+    let lo = 0,
+      hi = n
+    while (hi - lo > 1) {
+      const mid = (hi + lo) >> 1
+      if (area[mid] <= target) lo = mid
+      else hi = mid
+    }
+    const a = ring[lo],
+      b = ring[hi % n]
+    const t = (target - area[lo]) / Math.max(0.0001, area[hi] - area[lo])
+    const x = a.surface.x + (b.surface.x - a.surface.x) * t
+    const y = a.surface.y + (b.surface.y - a.surface.y) * t
     // The newly advancing hyaline cap contains fewer visible granules.
-    const outer = (ra + (rb - ra) * t) * (0.96 - 0.065 * clamp((a.flux + b.flux) / (R * 1.3), 0, 1))
-    g.x = g.u * outer
-    g.y = g.v * outer
     g.radius = g.size * R
+    const cap = 0.97 - 0.046 * clamp((a.flux + b.flux) / (R * 1.3), 0, 1)
+    const reach = Math.min(radial, 0.965) * (cap - g.radius / Math.max(0.01, Math.hypot(x, y)))
+    g.x = x * reach
+    g.y = y * reach
   }
+}
+
+// A sustained broad front can divide at its tip. The two shoulders inherit
+// the direction and width of that actual protrusion and relax as it withdraws.
+function splitPseudopods(ring, activity, dt) {
+  const n = ring.length
+  const decay = Math.exp(-dt * (0.24 + 0.8 * (1 - activity)))
+  for (const s of ring) {
+    s.sprout *= decay
+    s.nextFork = activity * s.sprout
+  }
+  for (let i = 0; i < n; i++) {
+    const tip = ring[i],
+      left = ring[(i + n - 1) % n].next,
+      right = ring[(i + 1) % n].next
+    if (tip.next < 1.25 || tip.next < left || tip.next <= right) continue
+    const breadth = 0.5 * (ring[(i + n - 3) % n].next + ring[(i + 3) % n].next)
+    const strength = activity * clamp((tip.next - 1.25) * 1.7, 0, 0.77) * clamp((breadth - 0.91) * 2.6, 0, 1)
+    if (strength < 0.004) continue
+    const center = clamp((0.5 * (left - right)) / Math.min(-0.001, left + right - 2 * tip.next), -0.5, 0.5)
+    const forkWidth = 1.8 + 0.8 * clamp(breadth - 1, 0, 1)
+    const bias = clamp(ring[(i + 2) % n].softness - ring[(i + n - 2) % n].softness + 1.8 * tip.shear, -1, 1)
+    for (let j = -5; j <= 5; j++) {
+      const u = j - center
+      const shoulder = Math.exp(-((Math.abs(u) - forkWidth - 0.54 * Math.sign(u) * bias) ** 2) / 1.85)
+      const cleft = Math.exp(-((u + 0.51 * bias) ** 2) / 1.32)
+      ring[(i + n + j) % n].nextFork +=
+        strength * ((0.46 + 0.31 * Math.sign(u) * bias) * shoulder - 0.68 * cleft)
+    }
+  }
+  const blend = 1 - Math.exp(-dt * 1.9)
+  for (const s of ring) s.fork += (s.nextFork - s.fork) * blend
 }
 
 function deformMembrane(c, dt) {
@@ -507,11 +598,19 @@ function deformMembrane(c, dt) {
   }
   for (let i = 0; i < n; i++) area += ring[i].next * ring[(i + 1) % n].next
   const scale = Math.sqrt(m.area / Math.max(0.001, area))
+  splitPseudopods(ring, holding ? 0 : activity, dt)
+  let shapedArea = 0
+  for (let i = 0; i < n; i++) {
+    const a = ring[i],
+      b = ring[(i + 1) % n]
+    shapedArea += (a.next * scale + a.fork) * (b.next * scale + b.fork)
+  }
+  const areaCorrection = Math.sqrt(m.area / Math.max(0.001, shapedArea))
   place(c.nodes[0], 0, 0, R * 0.34, -1, dt)
   for (let i = 0; i < n; i++) {
     const s = ring[i]
     s.radius = s.next * scale
-    const radius = R * s.radius * (0.29 + 0.71 * Math.sqrt(c.tissue?.[i + 1] ?? 1))
+    const radius = R * (s.radius + s.fork) * areaCorrection * (0.29 + 0.71 * Math.sqrt(c.tissue?.[i + 1] ?? 1))
     const cap = Math.min(R * 0.2, radius * 0.32)
     place(s.surface, s.dx * radius, s.dy * radius, cap, 0, dt)
     place(c.nodes[i + 1], s.dx * (radius - cap), s.dy * (radius - cap), cap, 0, dt)

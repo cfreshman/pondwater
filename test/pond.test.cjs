@@ -39,9 +39,10 @@ const {
   opticalNode,
   opticalReach,
   MAX_NODES,
+  streamCytoplasm,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES,streamCytoplasm}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -587,6 +588,13 @@ test('the flagellum extends the visible body from its root to its wrapped tip', 
   const copies = []
   aroundEdges(reach - 1, 100, reach, pond.width, pond.height, (x) => copies.push(x))
   assert.deepEqual(copies, [reach - 1, pond.width + reach - 1])
+  const frames = new SlideFrames(),
+    tip = cell.tail.at(-1),
+    before = tip.z
+  pond.cells = [cell]
+  frames.capture(pond)
+  tip.z += 2
+  assert(Math.abs(frames.sample(pond, 0.5).cells[0].tail.at(-1).z - (before + 1)) < 1e-5)
 })
 
 test('water bears make forward progress and their stance claws support their weight', () => {
@@ -975,6 +983,28 @@ test('amoebae stream continuously toward off-axis cues with simultaneous local a
     assert(both > 400 && tracerTravel > 0.15)
     assert(previous > a.length * 0.55)
   }
+})
+
+test('an extended arm receives cytoplasm in proportion to its cross-sectional area', () => {
+  const cell = specimen(new Pond(1000, 560, 2), 'amoeba', 0, 71)
+  const m = cell.membrane,
+    n = m.sectors.length
+  for (const s of m.sectors) {
+    const radius = 15 * (1 + 1.25 * Math.max(0, s.dx) ** 2)
+    s.surface.x = s.dx * radius
+    s.surface.y = s.dy * radius
+    s.flux = 0
+  }
+  m.grains = Array.from({ length: 256 }, (_, i) => {
+    const a = (2 * Math.PI * (i + 0.5)) / 256
+    return { u: 0.65 * Math.cos(a), v: 0.65 * Math.sin(a), size: 0.025 }
+  })
+  streamCytoplasm(cell, 0, 15)
+  const areas = m.wedgeAreas
+  const expected = (areas[n / 4] + areas[n] - areas[(3 * n) / 4]) / areas[n]
+  const observed = m.grains.filter((g) => g.x > 0).length / m.grains.length
+  assert(expected > 0.7)
+  assert(Math.abs(observed - expected) <= 2 / m.grains.length)
 })
 
 test('free amoebae capture living prey with their deforming surface', () => {

@@ -38,7 +38,7 @@ class SlideFrames {
         if (item.membrane)
           view.membrane = { sectors: item.membrane.sectors, grains: item.membrane.grains.map((g) => ({ ...g })) }
         record.joints = new Float32Array(
-          3 * item.nodeCount + 2 * item.tail.length + 2 * (item.membrane?.grains.length || 0),
+          3 * (item.nodeCount + item.tail.length) + 2 * (item.membrane?.grains.length || 0),
         )
       }
       this.history.set(item, record)
@@ -62,6 +62,7 @@ class SlideFrames {
     for (const node of item.tail) {
       record.joints[k++] = node.x
       record.joints[k++] = node.y
+      record.joints[k++] = node.z
     }
     if (item.membrane) {
       record.streamX = item.membrane.streamX
@@ -140,6 +141,8 @@ class SlideFrames {
         dst.x = values[k] + (src.x - values[k]) * a
         k++
         dst.y = values[k] + (src.y - values[k]) * a
+        k++
+        dst.z = values[k] + (src.z - values[k]) * a
         k++
       }
       if (item.membrane) {

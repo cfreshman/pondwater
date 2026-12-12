@@ -54,6 +54,34 @@ float organ(vec2 p,vec2 center,vec2 radius){
   vec2 q=(p-center)/radius;
   return 1.-smoothstep(.56,1.10,dot(q,q));
 }
+// A section through packed grains. The channels record absorbing material,
+// clear inclusions and directional relief. Deeper particles resolve more softly.
+vec3 granularSection(vec2 uv,float pitch,float pixelWidth,vec2 light){
+  vec2 grid=uv/pitch;
+  grid+=.78*vec2(noise2(grid*.27),noise2(grid*.31+38.5));
+  vec2 first=floor(grid-.5), relative=grid-first-.5;
+  vec3 sampleMass=vec3(0.);
+  for(int i=0;i<2;i++)for(int j=0;j<2;j++){
+    vec2 n=vec2(i,j), tile=first+n;
+    vec2 jitter=vec2(hash(tile+7.3),hash(tile+19.8))-.5;
+    vec2 delta=relative-n-.66*jitter;
+    float angle=(hash(tile+3.7)-.5)*3.6;
+    vec2 axis=vec2(cos(angle),sin(angle));
+    vec2 q=vec2(dot(delta,axis),dot(delta,vec2(-axis.y,axis.x)));
+    float shape=hash(tile+56.4), radius=.42+.21*shape;
+    q.y*=1.06+.64*shape;
+    float d=length(q)-radius;
+    float focus=hash(tile+72.1);
+    float edge=.040+.13*focus+.34*pixelWidth/pitch;
+    float thickness=1.-smoothstep(-radius*.56-edge,edge,d);
+    float kind=hash(tile+35.9);
+    if(kind<.81)sampleMass.x+=thickness*(.56+.71*shape);
+    else sampleMass.y+=thickness;
+    float facing=dot(delta,light)/max(.008,length(delta));
+    sampleMass.z+=exp(-abs(d)/edge)*facing*(1.-.68*focus)*(.55+.45*shape);
+  }
+  return sampleMass;
+}
 // Minimize distance to the skin of a cubic spine with a varying radius.
 // The adjacent spans share both the centreline tangent and the taper.
 void wormSpan(vec3 a,vec3 b,vec3 m0,vec3 m1,vec2 p,inout float t,out vec2 v,out vec2 axis,out float r){
@@ -74,7 +102,7 @@ void wormSpan(vec3 a,vec3 b,vec3 m0,vec3 m1,vec2 p,inout float t,out vec2 v,out 
   r=max(0.,center.z);
 }
 void main(){
-  float d=10000., filamentD=10000., filamentAxis=10000., depthSum=0., weights=0.;
+  float d=10000., filamentD=10000., filamentAxis=10000., filamentHeight=0., depthSum=0., weights=0.;
   float invWidth2=1./max(1.,anatomy.y*anatomy.y);
   float invHalfWidth2=1./max(1.,anatomy.y*anatomy.y*.25);
   vec2 material=vec2(0.);
@@ -92,6 +120,7 @@ void main(){
     float slope=(3.*a*t2+2.*b*t+c)*float(pieces)/(6.2831853*membraneRadius);
     float radial=length(local)/membraneRadius;
     d=(radial-1.)*membraneRadius*inversesqrt(1.+slope*slope);
+    d+=.18*(noise2(local*.73+life.x)-.5);
     float z2=max(0.,1.-radial*radial);depthSum=z2*z2*z2;
   }else for(int i=0;i<${MAX_NODES - 1};i++){
     if(i>=pieces) break;
@@ -103,7 +132,10 @@ void main(){
     if(anatomy.w==FLAGELLATE && i>=${SPINE - 1}){
       float axisDistance=sqrt(rr);
       filamentD=min(filamentD,axisDistance-r);
-      filamentAxis=min(filamentAxis,axisDistance);
+      if(axisDistance<filamentAxis){
+        filamentAxis=axisDistance;
+        filamentHeight=mix(a.w,b.w,t);
+      }
       continue;
     }
     if(anatomy.w==WORM && i<${SPINE - 1}){
@@ -139,13 +171,14 @@ void main(){
     d=mix(d,filamentD,filament)-junction*filament*(1.-filament);
   }
   float focus=smoothstep(.62,1.,life.w);
-  float aa=clamp(fwidth(d),.25,2.5)+.30*focus;
+  bool thinSkin=anatomy.w==FLAGELLATE||anatomy.w==AMOEBA;
+  float aa=thinSkin ? clamp(fwidth(d),.12,2.5)+.15*focus : clamp(fwidth(d),.25,2.5)+.30*focus;
   float pixelWidth=max(length(dFdx(local)),length(dFdy(local)));
   float filamentPixel=max(.01,max(.78*pixelWidth,fwidth(filamentAxis)));
   float chamber=pow(depthSum,1./6.);
   // A narrow dark boundary and displaced return of light resolve transparent
   // walls. Integrate their widths over a display pixel at low magnification.
-  float wall=(anatomy.w==AMOEBA?.19:anatomy.w==DIATOM?.27:.22)+min(.12,.003*anatomy.y);
+  float wall=anatomy.w==AMOEBA ? .13+min(.055,.0015*anatomy.y) : (anatomy.w==DIATOM?.27:.22)+min(.12,.003*anatomy.y);
   wall=mix(wall,.16,filament);
   float spread=sqrt(wall*wall+.20*aa*aa);
   float edgeDist=(d+.16*spread)/spread;
@@ -156,10 +189,12 @@ void main(){
   if(anatomy.w==AMOEBA){
     float radial=length(local)/membraneRadius;
     float squeeze=clamp(.5*sqrt(anatomy.x*anatomy.y)/membraneRadius,.42,1.65);
-    vec2 flowing=local*mix(1.,squeeze,.78*smoothstep(.04,1.,radial));
+    vec2 flowing=local*mix(1.,squeeze,.34*smoothstep(.04,1.,radial));
     uv=vec2(anatomy.x*.5-flowing.x,flowing.y);
   }
   float axial=clamp(uv.x/anatomy.x,0.,1.),across=uv.y;
+  vec2 materialLight=-.76*dFdx(uv)+.65*dFdy(uv);
+  materialLight/=max(.001,length(materialLight));
   vec2 m=uv+life.x+vec2(.23*sin(life.z+uv.y*.13),.15*cos(life.z*.7+uv.x*.11));
   if(anatomy.w==AMOEBA)m+=current;
   float slow=noise2(m*.13), fine=noise2(m*.96), dust=noise2(m*2.25);
@@ -175,12 +210,13 @@ void main(){
   if(d>2.8+aa) discard;
   // Derivatives above need neighbouring fragments. Only surviving tissue
   // pixels need the nine-cell inclusion search and pigment detail below.
-  vec2 cell=m/(1.8+.81*anatomy.z), id=floor(cell), f=fract(cell)-.5;
+  float particlePitch=anatomy.w==AMOEBA ? .29+.005*anatomy.y : 1.8+.81*anatomy.z;
+  vec2 cell=m/particlePitch, id=floor(cell), f=fract(cell)-.5;
   float inclusion=2.,darkCore=0.,facet=0.;
   for(int ix=-1;ix<=1;ix++) for(int iy=-1;iy<=1;iy++){
     vec2 n=vec2(ix,iy), tile=id+n;
     vec2 center=n+(vec2(hash(tile+7.3),hash(tile+15.1))-.5)*.86;
-    float size=.045+.39*pow(hash(tile+91.7),2.7);
+    float size=anatomy.w==AMOEBA ? .11+.30*hash(tile+91.7) : .045+.39*pow(hash(tile+91.7),2.7);
     vec2 v=(f-center)*vec2(.91,1.15);
     float dist=length(v)-size;
     if(dist<inclusion){
@@ -201,6 +237,7 @@ void main(){
   vec3 tau=vec3(.026,.032,.040)*(.60+.70*sediment);
   float textureStrength=.68;
   float foodVacuole=0.;
+  float granularRelief=0.;
   // The anatomy is fixed in the body's own coordinates. Short-range
   // variations break up plastid margins and pigment without shifting the hull.
   vec2 tissueWarp=vec2(slow-.5,fine*.6+slow*.4-.5);
@@ -231,15 +268,31 @@ void main(){
     tau+=vec3(.27,.33,.25)*pyrenoid;
     textureStrength=.38;
   }else if(anatomy.w==FLAGELLATE){
-    vec2 bent=q+vec2(0.,.082*sin(10.*q.x+4.*markings));
-    float plates=organ(bent,vec2(.33,.17),vec2(.26,.13))+organ(bent,vec2(.61,-.14),vec2(.25,.15))
-      +.70*organ(q,vec2(.72,.10),vec2(.13,.10));
+    // Chloroplasts fill most of the optical section, right up to the pellicle.
+    // The reservoir at the flagellar base and part of the nucleus transmit clear light.
     float photo=smoothstep(.33,.82,anatomy.z);
-    float clearings=smoothstep(.54,.78,fine+.21*(slow-.5));
-    tau+=mix(vec3(.21,.36,.53),vec3(.76,.39,1.85),photo)*plates*packing*(1.-.51*clearings);
-    float stigma=organ(q,vec2(.81+.045*markings,.14*side),vec2(.038,.064));
-    tau+=vec3(.30,1.77,2.02)*photo*stigma;
-    textureStrength=.43;
+    float pitch=.48+.099*anatomy.y;
+    vec3 plastids=granularSection(uv+life.x,pitch,pixelWidth,materialLight);
+    float layer=smoothstep(-.02,.16+.042*anatomy.y,-d)*(1.-filament);
+    float reservoir=organ(q,vec2(.83,.092*side),vec2(.108,.184));
+    float canal=exp(-32.*abs(q.y-side*(.05+.36*(.85-axial))))*smoothstep(.84,.96,axial);
+    float nucleus=organ(q,vec2(.40+.10*markings,-.087*side),vec2(.089,.137));
+    float clearing=clamp(.79*reservoir+.59*canal+.52*nucleus,0.,.92);
+    float bed=noise2((uv+life.x)*.62/pitch+2.1*slow);
+    float packing=(.18+.61*bed+.32*grain+.97*plastids.x)*(1.-.73*min(1.,plastids.y));
+    float mass=layer*(1.-clearing)*packing;
+    // In this shallow cell, the nearest plastids are resolved even at the flanks.
+    depth=max(depth,layer*.78);
+    tau+=mix(vec3(.27,.37,.60),vec3(.42,.315,1.01),photo)*mass;
+    tau+=vec3(.40,.37,.28)*mass*smoothstep(.46,.92,plastids.x)*(.29+.74*fine);
+    // A few carotenoid grains sit on one side of the clear flagellar pocket.
+    vec2 spot=q-vec2(.828,.225*side);
+    float stigma=organ(vec2(spot.x+.25*spot.y,spot.y),vec2(0.),vec2(.027,.071));
+    tau+=vec3(.14,.74,.97)*photo*stigma*(.26+.65*markings)*smoothstep(.23,.70,fine);
+    vec2 lit=(uv+life.x)*.85/pitch;
+    float relief=noise2(lit+.27*materialLight)-noise2(lit-.27*materialLight);
+    granularRelief=layer*(1.-clearing)*(.195*plastids.z+.30*relief+.13*(dust-.5));
+    textureStrength=.19;
   }else if(anatomy.w==CILIATE){
     float groove=(p.y-side*(.29-.73*(p.x-.17)))*anatomy.y;
     float oral=exp(-groove*groove*.52)*smoothstep(.08,.17,axial)*(1.-smoothstep(.39,.53,axial));
@@ -285,10 +338,30 @@ void main(){
     tau+=vec3(.62,1.23,2.12)*gut*(.23+grains*.91)*(.69+.37*gutWall)*load;
     textureStrength=.61;
   }else if(anatomy.w==AMOEBA){
-    tau+=vec3(.11,.115,.148)*gut*(.22+sediment)+vec3(.065,.077,.054)*packing*grain;
-    textureStrength=.58;
+    // Resolved endoplasm streams into the arms, behind a narrow hyaline cap.
+    float cap=(.018+.051*advancing)*.5*sqrt(anatomy.x*anatomy.y);
+    float endoplasm=smoothstep(.03,max(.43,cap),-d);
+    vec2 grit=m/particlePitch+.71*vec2(slow,grain);
+    float front=noise2(grit+.31*materialLight), back=noise2(grit-.31*materialLight);
+    float density=noise2(grit*.43+fine);
+    float resolved=1.-smoothstep(.41,1.4,pixelWidth/particlePitch);
+    float edge=max(.07,.38*pixelWidth/particlePitch);
+    float face=1.-smoothstep(-edge,edge,inclusion);
+    float lip=exp(-abs(inclusion)/edge)*(.35+.65*darkCore);
+    vec3 larger=granularSection(m+12.3,.91+.017*anatomy.y,pixelWidth,materialLight);
+    float pockets=smoothstep(.30,.72,.64*slow+.36*density);
+    tau+=vec3(.10,.102,.088)*endoplasm*(.63+.74*density+.32*sediment);
+    tau+=vec3(.27,.26,.24)*endoplasm*face*(.28+.86*darkCore)*(.35+.65*resolved);
+    tau+=vec3(.14,.14,.12)*endoplasm*larger.x*pockets;
+    granularRelief=endoplasm*(.18*(front-back)+.31*lip*facet+.054*(dust-.5))*(.33+.67*resolved);
+    granularRelief+=endoplasm*.23*larger.z*pockets;
+    float brightFace=max(0.,facet), brightFacet=max(0.,larger.z);
+    granularRelief+=endoplasm*(.34*lip*brightFace*brightFace*(.40+.60*resolved)
+      +.28*brightFacet*brightFacet*pockets);
+    textureStrength=.14;
   }
   vec3 col=lamp*exp(-depth*tau);
+  col+=lamp*granularRelief;
   if(foodVacuole>0.){
     // The original slide's ochre/olive food pigment varies by lineage.
     vec3 food=mix(vec3(.45,.30,.137),vec3(.31,.40,.13),smoothstep(.21,.78,anatomy.z));
@@ -315,35 +388,62 @@ void main(){
     col+=lamp*.03*collar*oblique*inside;
   }
   if(anatomy.w==AMOEBA){
-    float clearCap=(.12+.18*advancing)*membraneRadius;
-    col=mix(lamp*.985,col,.23+.77*smoothstep(0.,max(.6,clearCap),-d));
     // Individually advected inclusions make internal streams visible
     // independently of the membrane's changing outline.
     for(int i=0;i<${CYTOPLASM_GRAINS};i++){
       vec4 g=cytoplasm[i];
-      vec2 q=(local-g.xy)*vec2(.94,1.06);
-      float distance=length(q),r=g.z;
-      if(distance>r+aa*2.4)continue;
-      float a=1.-smoothstep(r-aa*.43,r+aa*.43,distance);
-      float rim=exp(-abs(distance-r)*2.8/max(.45,aa))*.31;
-      float thickness=sqrt(max(0.,1.-dot(q,q)/max(.01,r*r)));
-      vec3 inclusionDepth=mix(vec3(.56,.86,1.46),vec3(.76,.66,1.12),.5+.5*g.w);
-      vec3 pigment=g.w<-.28?lamp*1.012:lamp*exp(-thickness*inclusionDepth*(.65+.64*fine));
-      col=mix(col,pigment,a*(g.w<-.28?.68:.85));
-      col-=vec3(.24,.23,.205)*rim;
-      float glint=length(q+vec2(.30,.35)*r)/max(.3,r);
-      col+=lamp*.10*exp(-glint*glint*12.)*a;
+      float r=g.z;
+      vec2 delta=local-g.xy;
+      if(dot(delta,delta)>(r*1.25+aa)*(r*1.25+aa))continue;
+      int kind=int(g.w);
+      float tint=fract(g.w);
+      vec2 q=delta/max(.06,r);
+      q=vec2(q.x+.18*(tint-.5)*q.y,q.y*(.93+.18*tint));
+      float distance=length(q), edge=clamp(.47*aa/max(.06,r),.055,1.);
+      float insideGrain=1.-smoothstep(1.-edge,1.+edge,distance);
+      float facet=dot(q,vec2(-.73,.68))/max(.01,distance);
+      float rim=exp(-abs(distance-.97)/(.07+edge))*(.12*facet-.045);
+      vec3 content=lamp;
+      if(kind==${inclusionType.algae}){
+        // The olive meal sits off-centre inside its clear food vacuole.
+        vec2 seed=vec2(float(i)*7.2,life.x*.06);
+        float speck=noise2(q*4.1+seed), small=noise2(q*8.3+seed);
+        vec2 alga=q-vec2(.12*(tint-.5),.095);
+        float core=1.-smoothstep(.72-edge,.87+edge,length(alga)+.22*(speck-.5));
+        float loading=(.33+.93*speck+.65*smoothstep(.38,.71,small))*(.79+.40*tint);
+        vec3 pigment=mix(vec3(.57,.52,2.15),vec3(.82,.58,2.64),tint);
+        vec3 capsule=mix(col,lamp*(.97+.045*facet),.72);
+        content=mix(capsule,lamp*exp(-pigment*loading),core);
+      }else if(kind==${inclusionType.detritus}){
+        content=lamp*exp(-vec3(.67,1.53,1.86)*(.72+.80*fine)*(.77+.23*(1.-distance)));
+      }else if(kind==${inclusionType.nucleus}){
+        float packing=noise2(q*6.2+life.x);
+        float inner=exp(-3.2*dot(q-vec2(.19,-.14),q-vec2(.19,-.14)));
+        content=lamp*(.82-.13*inner+.23*(packing-.5)+.048*facet);
+      }else if(kind==${inclusionType.vacuole}){
+        content=lamp*(.90+.065*dot(q,vec2(.61,-.53)));
+      }else{
+        content=lamp*(.89+.13*facet+.055*(fine-.5));
+      }
+      float underSkin=smoothstep(-.05,.44+aa,-d);
+      col=mix(col,content,underSkin*insideGrain*(kind==${inclusionType.crystal}?.68:.96));
+      col+=underSkin*lamp*rim;
     }
   }
   float meal=feedingSite.z*exp(-dot(local-feedingSite.xy,local-feedingSite.xy)/max(1.5,anatomy.y*.6));
   col=mix(col,lamp*vec3(.58,.43,.23),chamber*meal*(.39+.13*sin(life.z*4.)));
   col+=lamp*textureStrength*(.12*core*(1.-darkCore)+(grain-.51)*.19*chamber);
-  col+=lamp*clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24)*.75;
-  col*=1.-shell*(.34-.14*oblique);
+  col+=lamp*clamp(dot(slope,vec2(-1.7,1.04)),-.24,.24)*(anatomy.w==AMOEBA?.30:.75);
+  float membraneContrast=anatomy.w==FLAGELLATE ? .52 : anatomy.w==AMOEBA ? .60+.33*max(0.,-oblique) : 1.;
+  col*=1.-membraneContrast*shell*(.34-.14*oblique);
   float inner=(d+2.15*spread)/(spread+.18);
   float outer=(d-1.65*spread)/(spread+.12);
   float glint=exp(-.5*inner*inner)*(.09+.055*oblique)+exp(-.5*outer*outer)*(.07-.04*oblique);
   col+=lamp*(1.-col)*glint;
+  if(anatomy.w==AMOEBA){
+    float surface=exp(-abs(d+.29)/(.21+.41*aa));
+    col+=lamp*.095*surface*max(0.,oblique)*(.39+.61*fine);
+  }
   float coverage=max(inside,exp(-max(d,0.)/(.8+focus*.33)));
   // Expose the existing anatomy to the same light as the plant material.
   // Only resolved pigment receives the fine, zero-centred variation of a plastid.
@@ -357,9 +457,11 @@ void main(){
   if(filament>0.){
     // Keep the original fine amber thread on clear water. Both the narrow
     // absorbing core and the weak optical rim transmit the local algal field.
-    float rim=lineCoverage(filamentAxis,1.05,filamentPixel);
-    float core=lineCoverage(filamentAxis,.45,filamentPixel);
+    float defocus=1.-exp(-.054*filamentHeight*filamentHeight);
+    float rim=lineCoverage(filamentAxis,1.05,filamentPixel+.50*defocus);
+    float core=lineCoverage(filamentAxis,.45,filamentPixel+.50*defocus);
     vec3 thread=mix(vec3(1.)+vec3(.077,.018,-.015)*rim,vec3(.385,.370,.265),.72*core);
+    thread=mix(vec3(1.),thread,.73-.53*defocus);
     transmission=mix(transmission,thread,filament);
     coverage=mix(coverage,1.,filament);
   }
@@ -456,8 +558,8 @@ class Tissue extends SlideOptics {
           const filament = i >= c.nodeCount
           const a = (filament ? c.tail : c.nodes)[b.parent],
             idx = (i - 1) * 4
-          const from = filament ? 1 : b.parent / (SPINE - 1),
-            to = filament ? 1 : i < SPINE ? i / (SPINE - 1) : from + 0.025
+          const from = filament ? a.z : b.parent / (SPINE - 1),
+            to = filament ? b.z : i < SPINE ? i / (SPINE - 1) : from + 0.025
           this.starts[idx] = a.x
           this.starts[idx + 1] = a.y
           this.starts[idx + 2] = a.r
@@ -483,7 +585,7 @@ class Tissue extends SlideOptics {
             this.grains[k] = g.x
             this.grains[k + 1] = g.y
             this.grains[k + 2] = g.radius
-            this.grains[k + 3] = g.tint
+            this.grains[k + 3] = g.kind + 0.03 + (0.94 * (g.tint + 1)) / 2
           }
           gl.uniform2f(u.current, c.membrane.streamX, -c.membrane.streamY)
           gl.uniform4fv(u['cytoplasm[0]'], this.grains)

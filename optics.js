@@ -1001,16 +1001,76 @@ function grainsFor(c) {
   if (groups) return groups
   groups = [[], []]
   const rng = randomStream(c.pattern),
-    count = Math.min(550, Math.round(c.area * 0.115))
+    count = c.membrane ? Math.min(1200, Math.round(c.area * 0.68)) : Math.min(550, Math.round(c.area * 0.115))
   for (let j = 0; j < count; j++) {
     const axial = rng() * (SPINE - 1),
       i = Math.floor(axial),
       v = (rng() - 0.5) * 1.9
     const grain = { i, t: axial - i, v, r: 0.2 + rng() ** 2 * 1.12, angle: rng() * 3 }
+    if (c.membrane) grain.r *= 0.55
     groups[Math.abs(v) < 0.43 && rng() > 0.43 ? 1 : 0].push(grain)
   }
   grainPatterns.set(source, groups)
   return groups
+}
+
+// A procedural transmitted-light section for Canvas. The surface clips it
+// to the moving flagellate. Its platelets keep their positions as it swims.
+const flagellateSections = new WeakMap()
+function flagellateSection(c) {
+  const owner = c.source || c
+  let film = flagellateSections.get(owner)
+  if (film) return film
+  film = slideCanvas()
+  film.width = 160
+  film.height = Math.max(38, Math.round(160 * c.width / c.length))
+  const ink = film.getContext('2d'), w = film.width, h = film.height
+  const rng = randomStream(c.pattern ^ 0x17ec834b)
+  const green = clamp((c.genes.light - .33) / .49, 0, 1)
+  const color = (warm, olive) => 'rgb(' + warm.map((v, i) => Math.round(v + green * (olive[i] - v))).join(',') + ')'
+  ink.fillStyle = color([228,220,196], [214,225,172])
+  ink.fillRect(0, 0, w, h)
+  const pitch = w / c.length * (.48 + .099 * c.width)
+  const deep = color([151,128,80], [113,134,56]), lit = color([215,201,166], [196,209,137])
+  for (let plane = 0; plane < 2; plane++) {
+    for (let y = -pitch; y < h + pitch; y += pitch) for (let x = -pitch; x < w + pitch; x += pitch) {
+      const px = x + rng() * pitch, py = y + rng() * pitch, r = pitch * (.40 + .37 * rng())
+      ink.globalAlpha = (plane ? .37 : .21) + rng() * .34
+      const gradient = ink.createLinearGradient(px - r, py - r * .5, px + r, py + r * .5)
+      gradient.addColorStop(0, lit)
+      gradient.addColorStop(.28, rng() < .20 ? '#f1f2da' : lit)
+      gradient.addColorStop(.82, deep)
+      gradient.addColorStop(1, lit)
+      ink.fillStyle = gradient
+      ink.beginPath()
+      ellipse(ink, px, py, r * 1.1, r * (.61 + .29 * rng()), rng() * Math.PI)
+      ink.fill()
+    }
+  }
+  const clearing = (x, y, rx, ry, alpha) => {
+    ink.save()
+    ink.translate(x * w, y * h)
+    ink.scale(rx * w, ry * h)
+    const fade = ink.createRadialGradient(0, 0, .4, 0, 0, 1)
+    fade.addColorStop(0, 'white')
+    fade.addColorStop(1, 'rgba(255,255,255,0)')
+    ink.globalAlpha = alpha
+    ink.fillStyle = fade
+    ink.fillRect(-1, -1, 2, 2)
+    ink.restore()
+  }
+  const side = c.genes.markings < .5 ? -1 : 1
+  clearing(.17, .5 + .09 * side, .11, .18, .81)
+  clearing(.60 - .1 * c.genes.markings, .5 - .09 * side, .09, .14, .49)
+  ink.fillStyle = '#a55e2a'
+  ink.globalAlpha = green * (.24 + .39 * c.genes.markings)
+  for (let j = 0; j < 4; j++) {
+    ink.beginPath()
+    ellipse(ink, w*(.17+.019*(rng()-.5)), h*(.5+.21*side+.068*(rng()-.5)), pitch*.20, pitch*.12, rng()*Math.PI)
+    ink.fill()
+  }
+  flagellateSections.set(owner, film)
+  return film
 }
 
 // Paint recognisable anatomy on the solved spine when WebGL is unavailable.
@@ -1087,11 +1147,7 @@ function drawAnatomy2D(ctx, c) {
       body(u + 0.024 * side, 0.027 * side, 0.037, 0.061, 'rgba(89,95,37,.65)')
     }
   } else if (c.plan.flag) {
-    const tint = c.genes.light > 0.57 ? 'rgba(76,134,29,.77)' : 'rgba(154,126,56,.62)'
-    body(0.35, 0.17, 0.24, 0.102, tint, 0.15)
-    body(0.6, -0.13, 0.23, 0.12, tint, -0.16)
-    body(0.74, 0.11, 0.12, 0.08, tint)
-    if (c.genes.light > 0.48) body(0.83, 0.14 * side, 0.037, 0.065, 'rgba(148,58,18,.84)')
+    ctx.drawImage(flagellateSection(c), -0.51 * L, -0.53 * W, 1.02 * L, 1.06 * W)
   } else if (c.plan.slipper) {
     body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(126,127,102,.42)', -0.13)
     for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)', 0, true)
@@ -1265,16 +1321,21 @@ function drawTissue2D(ctx, c, x, y) {
   if (c.plan.flag && c.tail.length) {
     // The filament transmits the same substrate as the body. A subpixel
     // shaft needs a line profile of its own; a full body rim is too wide.
-    ctx.beginPath()
-    ctx.moveTo(c.tail[0].x, c.tail[0].y)
-    for (let i = 1; i < c.tail.length; i++) ctx.lineTo(c.tail[i].x, c.tail[i].y)
-    ctx.lineCap = ctx.lineJoin = 'round'
-    ctx.strokeStyle = 'rgba(255,255,251,.75)'
-    ctx.lineWidth = 1.05
-    ctx.stroke()
+    ctx.save()
+    const opacity = ctx.globalAlpha
     ctx.strokeStyle = 'rgba(98,94,68,.72)'
     ctx.lineWidth = 0.45
-    ctx.stroke()
+    for (let i = 1; i < c.tail.length; i++) {
+      const a = c.tail[i - 1],
+        b = c.tail[i],
+        z = (a.z + b.z) * 0.5
+      ctx.globalAlpha = opacity * (0.2 + 0.53 * Math.exp(-0.054 * z * z))
+      ctx.beginPath()
+      ctx.moveTo(a.x, a.y)
+      ctx.lineTo(b.x, b.y)
+      ctx.stroke()
+    }
+    ctx.restore()
   }
   const hull = new Path2D()
   let perimeter
@@ -1333,7 +1394,7 @@ function drawTissue2D(ctx, c, x, y) {
   ctx.fill(hull)
   ctx.clip(hull)
   drawAnatomy2D(ctx, c)
-  const groups = grainsFor(c)
+  const groups = c.plan.flag ? [] : grainsFor(c)
   for (let k = 0; k < groups.length; k++) {
     ctx.beginPath()
     for (const p of groups[k]) {
@@ -1359,24 +1420,51 @@ function drawTissue2D(ctx, c, x, y) {
         p.angle,
       )
     }
-    ctx.fillStyle = k
-      ? c.plan.glass
-        ? 'rgba(150,95,26,.56)'
-        : c.genes.light > 0.55
-        ? 'rgba(83,121,33,.58)'
-        : 'rgba(133,104,62,.47)'
-      : 'rgba(107,113,92,.35)'
+    ctx.fillStyle = c.membrane
+      ? k
+        ? 'rgba(233,236,219,.64)'
+        : 'rgba(71,74,65,.39)'
+      : k
+        ? c.plan.glass
+          ? 'rgba(150,95,26,.56)'
+          : c.genes.light > 0.55
+            ? 'rgba(83,121,33,.58)'
+            : 'rgba(133,104,62,.47)'
+        : 'rgba(107,113,92,.35)'
     ctx.fill()
   }
   if (c.membrane)
     for (const g of c.membrane.grains) {
+      const r = g.radius
       ctx.beginPath()
-      ellipse(ctx, g.x, g.y, g.radius * 1.06, g.radius * 0.94)
-      ctx.fillStyle = g.tint < -0.28 ? 'rgba(226,235,219,.50)' : 'rgba(125,102,54,.66)'
+      ellipse(ctx, g.x, g.y, r * 1.04, r * 0.97, g.tint * 0.6)
+      const shade = ctx.createLinearGradient(g.x - r, g.y - r * 0.5, g.x + r, g.y + r * 0.5)
+      shade.addColorStop(0, 'rgba(240,242,221,.90)')
+      shade.addColorStop(
+        0.7,
+        g.kind === inclusionType.detritus
+          ? 'rgba(106,50,25,.88)'
+          : g.kind === inclusionType.nucleus
+            ? 'rgba(111,120,111,.68)'
+            : 'rgba(201,211,202,.63)',
+      )
+      shade.addColorStop(1, 'rgba(111,118,105,.63)')
+      ctx.fillStyle = shade
       ctx.fill()
-      ctx.lineWidth = 0.45
-      ctx.strokeStyle = 'rgba(58,65,59,.65)'
-      ctx.stroke()
+      if (g.kind === inclusionType.algae) {
+        ctx.beginPath()
+        ellipse(ctx, g.x + 0.1 * r, g.y + 0.08 * r, 0.8 * r, 0.74 * r, g.tint)
+        ctx.fillStyle = g.tint > 0.53 ? '#849133' : '#969633'
+        ctx.fill()
+        ctx.beginPath()
+        for (let j = 0; j < 7; j++) {
+          const a = j * 2.4 + g.tint,
+            d = 0.64 * r * Math.sqrt(j / 7)
+          ellipse(ctx, g.x + d * Math.cos(a), g.y + d * Math.sin(a), 0.17 * r, 0.14 * r, a)
+        }
+        ctx.fillStyle = 'rgba(53,68,20,.69)'
+        ctx.fill()
+      }
     }
   if (c.plan.bear) {
     const mouth = c.nodes[0],
