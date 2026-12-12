@@ -29,6 +29,38 @@ vec4 scatteringExposure(vec3 radiance,float coverage){
 // Most of the extra return comes from the folds and margins of the pigment.
 const leafGain = [0.71, 0.92, 0.42]
 const amberGain = [0.69, 0.57, 0.35]
+const plateScattering = `
+${darkfieldOptics}
+vec3 plateLight(vec3 transmission,float contrast){
+  vec3 light=scatteredMaterial(transmission,contrast);
+  float peak=max(light.r,light.g);
+  float pigment=smoothstep(.01,.16,.89*peak-light.b)*smoothstep(.08,.35,peak);
+  float leaf=smoothstep(-.032,.041,light.g-light.r);
+  float folds=smoothstep(.012,.35,contrast);
+  vec3 gain=mix(vec3(${amberGain}),vec3(${leafGain}),leaf);
+  light+=pigment*light*((.17+.83*folds)*gain*(1.-light)-.28*(1.-folds));
+  return light;
+}`
+
+// Measure the wall contrast within this strand alone, in screen directions.
+// A pigment behind it must not cancel its edge or change its hue.
+const darkPlantFragment = `${plantOptics}
+${plateScattering}
+float wallContrast(float center,vec2 du,vec2 dp){
+  vec3 y=vec3(.24,.62,.14);
+  float a=dot(plantTransmission(uv+du,local+dp),y);
+  float b=dot(plantTransmission(uv-du,local-dp),y);
+  return max(abs(center-a),abs(center-b));
+}
+void main(){
+  float stepPixels=max(1.,.62*density);
+  vec3 t=plantTransmission(uv,local);
+  float center=dot(t,vec3(.24,.62,.14));
+  float dx=wallContrast(center,dFdx(uv)*stepPixels,dFdx(local)*stepPixels);
+  float dy=wallContrast(center,dFdy(uv)*stepPixels,dFdy(local)*stepPixels);
+  pixel=scatteringExposure(plateLight(t,length(vec2(dx,dy))),1.);
+}`
+
 const darkPlateFragment = `#version 300 es
 precision highp float;
 in vec2 uv;
@@ -37,7 +69,7 @@ uniform sampler2D slide;
 uniform vec2 fieldSize,seed;
 ${opticalNoise}
 ${plateIllumination}
-${darkfieldOptics}
+${plateScattering}
 void main(){
   vec3 incident=slideLamp(uv,seed);
   vec3 color=texture(slide,uv).rgb;
@@ -49,17 +81,10 @@ void main(){
                abs(center-dot(texture(slide,uv-vec2(stepUV.x,0.)).rgb,y)));
   float dy=max(abs(center-dot(texture(slide,uv+vec2(0.,stepUV.y)).rgb,y)),
                abs(center-dot(texture(slide,uv-vec2(0.,stepUV.y)).rgb,y)));
-  float contrast=length(vec2(dx,dy));
-  vec3 light=scatteredMaterial(transmission,contrast);
-  float peak=max(light.r,light.g);
-  float pigment=smoothstep(.01,.16,.89*peak-light.b)*smoothstep(.08,.35,peak);
-  float leaf=smoothstep(-.032,.041,light.g-light.r);
-  float folds=smoothstep(.012,.35,contrast);
-  vec3 gain=mix(vec3(${amberGain}),vec3(${leafGain}),leaf);
-  light+=pigment*light*((.17+.83*folds)*gain*(1.-light)-.28*(1.-folds));
-  pixel=vec4(light,1.);
+  pixel=scatteringExposure(plateLight(transmission,length(vec2(dx,dy))),1.);
 }`
 
+const overlapGain = 0.35
 const plantGlow = [
   // Radii are in slide units, independent of the screen's pixel density.
   { radius: 1.35, strength: 0.14 },
@@ -84,7 +109,12 @@ vec3 diffuseLight(float radius){
   return flux*.25;
 }
 void main(){
-  vec3 sharp=textureLod(exposure,uv,0.).rgb;
+  vec4 layers=textureLod(exposure,uv,0.);
+  float peak=max(layers.r,max(layers.g,layers.b));
+  // For a lone strand alpha equals peak. Only overlaps get extra light,
+  // tinted by the pigment instead of screen-blending towards white.
+  float extra=${overlapGain}*max(0.,layers.a-peak);
+  vec3 sharp=layers.rgb*(1.+extra/max(peak,.001));
   vec3 halo=${plantGlow.map(({ radius, strength }) => `${strength}*diffuseLight(${radius})`).join('+')};
   float color=smoothstep(.001,.019,.89*max(halo.r,halo.g)-halo.b);
   pixel=vec4(sharp+(1.-sharp)*color*halo,1.);
@@ -93,8 +123,8 @@ void main(){
 class DarkfieldPlate {
   constructor(gl) {
     this.gl = gl
+    this.plants = plantProgram(gl, darkPlantFragment)
     this.program = opticalProgram(gl, plateVertex, darkPlateFragment)
-    this.vao = gl.createVertexArray()
     this.size = gl.getUniformLocation(this.program, 'fieldSize')
     this.seed = gl.getUniformLocation(this.program, 'seed')
     this.glow = opticalProgram(gl, plateVertex, glowFragment)
@@ -110,16 +140,15 @@ class DarkfieldPlate {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   }
 
-  expose(surface, texture, seed, view) {
+  begin(texture, seed, view) {
     const gl = this.gl
-    gl.viewport(0, 0, surface.width, surface.height)
-    gl.disable(gl.BLEND)
     gl.useProgram(this.program)
-    gl.bindVertexArray(this.vao)
     gl.activeTexture(gl.TEXTURE0)
-    if (this.width !== surface.width || this.height !== surface.height) {
-      this.width = surface.width
-      this.height = surface.height
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
+    if (this.width !== gl.drawingBufferWidth || this.height !== gl.drawingBufferHeight) {
+      this.width = gl.drawingBufferWidth
+      this.height = gl.drawingBufferHeight
       gl.bindTexture(gl.TEXTURE_2D, this.exposure)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.width, this.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null)
     }
@@ -128,6 +157,19 @@ class DarkfieldPlate {
     gl.uniform2f(this.size, view.width, view.height)
     gl.uniform2f(this.seed, seed % 719, (seed >>> 12) % 863)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    // RGB retains the brightest return per channel. Alpha accumulates the
+    // combined intensity, 1 - product(1 - peak), regardless of drawing order.
+    gl.enable(gl.BLEND)
+    gl.blendEquationSeparate(gl.MAX, gl.FUNC_ADD)
+    gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+  }
+
+  // Apply the existing halo once, after all the returns have been combined.
+  finish(texture, view) {
+    const gl = this.gl
+    gl.disable(gl.BLEND)
+    gl.blendEquation(gl.FUNC_ADD)
+    gl.activeTexture(gl.TEXTURE0)
     gl.bindFramebuffer(gl.FRAMEBUFFER, null)
     gl.bindTexture(gl.TEXTURE_2D, this.exposure)
     gl.generateMipmap(gl.TEXTURE_2D)
@@ -135,9 +177,37 @@ class DarkfieldPlate {
     gl.uniform2f(this.glowSize, view.width, view.height)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
     gl.bindTexture(gl.TEXTURE_2D, texture)
-    surface.getContext('2d', { alpha: false }).drawImage(gl.canvas, 0, 0)
     gl.enable(gl.BLEND)
   }
+}
+
+// Canvas lacks independent RGB and alpha blend equations. Keep the maximum
+// and the screened return on two surfaces and mix them per colour channel.
+function* scatterPlants(ctx, pieces, ratio) {
+  const surface = slideCanvas()
+  surface.width = ctx.canvas.width
+  surface.height = ctx.canvas.height
+  const sum = surface.getContext('2d', { alpha: false })
+  sum.drawImage(ctx.canvas, 0, 0)
+  sum.setTransform(ctx.getTransform())
+  sum.globalCompositeOperation = 'screen'
+  ctx.save()
+  ctx.globalCompositeOperation = 'lighten'
+  for (const piece of pieces) {
+    const { b, x, y } = piece
+    for (const image of darkPlantArtwork(piece, ratio)) {
+      placePlant(ctx, b, x, y, image)
+      placePlant(sum, b, x, y, image)
+      image.canvas.width = image.canvas.height = 0
+      yield
+    }
+  }
+  ctx.resetTransform()
+  ctx.globalCompositeOperation = 'source-over'
+  ctx.globalAlpha = overlapGain
+  ctx.drawImage(surface, 0, 0)
+  ctx.restore()
+  surface.width = surface.height = 0
 }
 
 function scatterBand(a, b, value) {
@@ -151,9 +221,11 @@ function scatterRaster(source, target, ratio, kind) {
   const w = source.width,
     h = source.height
   const ctx = target.getContext('2d', { alpha: false, willReadFrequently: true })
-  ctx.fillStyle = '#fff'
-  ctx.fillRect(0, 0, w, h)
-  ctx.drawImage(source, 0, 0)
+  if (source !== target) {
+    ctx.fillStyle = '#fff'
+    ctx.fillRect(0, 0, w, h)
+    ctx.drawImage(source, 0, 0)
+  }
   const image = ctx.getImageData(0, 0, w, h)
   const halo = kind === 'cell' ? null : ctx.createImageData(w, h)
   scatterPixels(image.data, w, h, ratio, kind !== 'plate', halo?.data)
@@ -163,11 +235,12 @@ function scatterRaster(source, target, ratio, kind) {
   const light = slideCanvas()
   light.width = w
   light.height = h
-  light.getContext('2d').putImageData(halo, 0, 0)
+  light.getContext('2d', { willReadFrequently: true }).putImageData(halo, 0, 0)
   ctx.save()
+  ctx.resetTransform()
   ctx.globalCompositeOperation = 'screen'
   for (const band of plantGlow) {
-    const diffuse = softenArtwork(light, band.radius * ratio)
+    const diffuse = softenArtwork(light, band.radius * ratio, true)
     ctx.globalAlpha = band.strength
     ctx.drawImage(diffuse, 0, 0, w, h)
     diffuse.width = diffuse.height = 0

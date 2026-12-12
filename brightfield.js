@@ -128,7 +128,7 @@ void main(){
   gl_Position=vec4(screen/viewSize*vec2(2.,-2.)+vec2(-1.,1.),0.,1.);
 }`
 
-const plantFragment = `#version 300 es
+const plantOptics = `#version 300 es
 precision highp float;
 uniform sampler2D plant;
 uniform vec3 heightPlane;
@@ -139,22 +139,37 @@ out vec4 pixel;
 ${opticalNoise}
 ${opticalPigment}
 ${gaussianFocus}
-void main(){
-  float z=heightPlane.x+dot(local,heightPlane.yz);
+vec3 plantTransmission(vec2 coord, vec2 point){
+  float z=heightPlane.x+dot(point,heightPlane.yz);
   float loss=1.-exp(-.005*z*z);
   float sigma=loss*density;
-  vec3 color=textureLod(plant,uv,0.).rgb;
+  vec3 color=textureLod(plant,coord,0.).rgb;
   if(sigma>.28){
-    vec3 softened=defocus(plant,uv,vec2(sigma));
+    vec3 softened=defocus(plant,coord,vec2(sigma));
     color=mix(color,softened,smoothstep(.28,.65,sigma));
   }
-  color=pigment(color,local+pattern,1.-loss);
-  pixel=vec4(mix(vec3(1.),color,1.-.80*loss),1.);
+  color=pigment(color,point+pattern,1.-loss);
+  return mix(vec3(1.),color,1.-.80*loss);
 }`
+
+const plantFragment = `${plantOptics}
+void main(){
+  pixel=vec4(plantTransmission(uv,local),1.);
+}`
+
+function plantProgram(gl, fragment) {
+  const program = opticalProgram(gl, plantVertex, fragment)
+  gl.useProgram(program)
+  gl.uniform1i(gl.getUniformLocation(program, 'plant'), 1)
+  const u = {}
+  for (const name of ['heightPlane', 'pattern', 'density', 'bounds', 'pose', 'viewSize', 'atlasUV'])
+    u[name] = gl.getUniformLocation(program, name)
+  return { program, u }
+}
 
 // A periodic stem has the same artwork on every side of the glass. Pack the
 // visible pieces into padded pages to avoid a canvas-to-GPU transfer per stem.
-function plantPages(pond, view, ratio) {
+function plantPages(pond, view, ratio, darkfield = false) {
   const plants = new Map()
   for (const piece of visibleFixedBeds(pond, view)) {
     if (!plants.has(piece.b)) plants.set(piece.b, [])
@@ -167,7 +182,7 @@ function plantPages(pond, view, ratio) {
     x = 0,
     y = 0,
     rowHeight = 0
-  function pack(pieces, left, top, right, bottom) {
+  function pack(pieces, left, top, right, bottom, draw) {
     const width = Math.ceil((right - left) * ratio),
       height = Math.ceil((bottom - top) * ratio)
     const w = Math.ceil((width + 2 * gap) / 4) * 4,
@@ -182,17 +197,22 @@ function plantPages(pond, view, ratio) {
       pages.push(page)
       x = y = rowHeight = 0
     }
-    page.tiles.push({ pieces, left, top, width, height, x: x + gap, y: y + gap })
+    page.tiles.push({ pieces, left, top, width, height, x: x + gap, y: y + gap, draw })
     page.width = Math.max(page.width, x + w)
     page.height = Math.max(page.height, y + h)
     x += w
     rowHeight = Math.max(rowHeight, h)
   }
-  for (const pieces of plants.values()) {
+  function packImages(pieces, draw) {
+    // Even a fully clipped shoot consumes its share of the pigment stream.
+    if (!pieces.length) return pack([], 0, 0, 1, 1, draw)
     const left = Math.min(...pieces.map((p) => p.left)),
       top = Math.min(...pieces.map((p) => p.top))
     const right = Math.max(...pieces.map((p) => p.right)),
       bottom = Math.max(...pieces.map((p) => p.bottom))
+    // A split layer shares pigment state with its siblings. Rasterize it
+    // exactly once, even when both ends wrap into the viewport.
+    if (draw) return pack(pieces, left, top, right, bottom, draw)
     const area = pieces.reduce((sum, p) => sum + (p.right - p.left) * (p.bottom - p.top), 0)
     if (
       pieces.length > 1 &&
@@ -200,6 +220,15 @@ function plantPages(pond, view, ratio) {
     ) {
       for (const p of pieces) pack([p], p.left, p.top, p.right, p.bottom)
     } else pack(pieces, left, top, right, bottom)
+  }
+  for (const pieces of plants.values()) {
+    if (!darkfield) packImages(pieces)
+    else {
+      for (const layer of plantLayers(pieces[0].b, true)) {
+        const crops = pieces.map((p) => plantCrop(layer, p)).filter((p) => p.left < p.right && p.top < p.bottom)
+        packImages(crops, layer.draw)
+      }
+    }
   }
   return pages
 }
@@ -219,12 +248,7 @@ class BrightfieldPlate {
     gl.useProgram(this.program)
     gl.uniform1i(uniform('focalPlane'), 0)
     gl.uniform1i(uniform('distantPlane'), 1)
-    this.plants = opticalProgram(gl, plantVertex, plantFragment)
-    gl.useProgram(this.plants)
-    gl.uniform1i(gl.getUniformLocation(this.plants, 'plant'), 1)
-    this.plantUniforms = {}
-    for (const name of ['heightPlane', 'pattern', 'density', 'bounds', 'pose', 'viewSize', 'atlasUV'])
-      this.plantUniforms[name] = gl.getUniformLocation(this.plants, name)
+    this.plants = plantProgram(gl, plantFragment)
     gl.bindTexture(gl.TEXTURE_2D, this.distant)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
@@ -232,9 +256,10 @@ class BrightfieldPlate {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
   }
 
-  *exposurePasses(ctx, distant, pond, view, keepOnGPU) {
+  *exposurePasses(ctx, distant, pond, view, keepOnGPU, darkfield) {
     const seed = pond.seed
     const gl = this.gl
+    if (darkfield) this.darkPlate ||= new DarkfieldPlate(gl)
     gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
     gl.disable(gl.BLEND)
     gl.useProgram(this.program)
@@ -249,18 +274,20 @@ class BrightfieldPlate {
     gl.uniform2f(this.origin, view.left, view.top)
     gl.uniform2f(this.seed, seed % 719, (seed >>> 12) % 863)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
-    // Each specimen has its own continuous local height field and optical
-    // transmission. Multiply the exposures so a crossing can retain both edges.
-    gl.enable(gl.BLEND)
-    gl.blendFuncSeparate(gl.ZERO, gl.SRC_COLOR, gl.ZERO, gl.ONE)
-    gl.useProgram(this.plants)
-    const u = this.plantUniforms,
-      ratio = ctx.canvas.width / view.width
+    if (darkfield) this.darkPlate.begin(this.focal, seed, view)
+    else {
+      gl.enable(gl.BLEND)
+      gl.blendFuncSeparate(gl.ZERO, gl.SRC_COLOR, gl.ZERO, gl.ONE)
+    }
+    const { program, u } = darkfield ? this.darkPlate.plants : this.plants
+    gl.useProgram(program)
+    const ratio = ctx.canvas.width / view.width
     gl.uniform2f(u.viewSize, view.width, view.height)
     gl.uniform1f(u.density, ratio)
     const scratch = slideCanvas()
     const ink = scratch.getContext('2d', { alpha: false })
-    for (const page of plantPages(pond, view, ratio)) {
+    gl.activeTexture(gl.TEXTURE1)
+    for (const page of plantPages(pond, view, ratio, darkfield)) {
       scratch.width = page.width
       scratch.height = page.height
       ink.fillStyle = '#fff'
@@ -272,13 +299,15 @@ class BrightfieldPlate {
         ink.rect(tile.x, tile.y, tile.width, tile.height)
         ink.clip()
         ink.setTransform(ratio, 0, 0, ratio, tile.x - tile.left * ratio, tile.y - tile.top * ratio)
-        drawBed(ink, { ...tile.pieces[0].b, angle: 0 }, 0, 0)
+        if (tile.draw) tile.draw(ink)
+        else drawBed(ink, tile.pieces[0].b)
         ink.restore()
         yield
       }
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, scratch)
       gl.generateMipmap(gl.TEXTURE_2D)
       for (const tile of page.tiles) {
+        if (!tile.pieces.length) continue
         const b = tile.pieces[0].b
         gl.uniform3f(u.heightPlane, b.z, b.dzdx, b.dzdy)
         gl.uniform2f(u.pattern, b.seed % 719, (b.seed >>> 12) % 863)
@@ -300,11 +329,13 @@ class BrightfieldPlate {
       yield
     }
     scratch.width = scratch.height = 0
+    if (darkfield) this.darkPlate.finish(this.focal, view)
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     if (keepOnGPU) return
     // Keep the exposed substrate on the GPU as the transmitted light under each cell.
     gl.activeTexture(gl.TEXTURE0)
-    gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
+    if (!darkfield)
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
     ctx.save()
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.globalCompositeOperation = 'copy'
@@ -348,7 +379,7 @@ class SlideOptics {
 // A spare slide uses the same plate renderer as the visible slide. Its work
 // can run to completion in a worker or in small passes on older browsers.
 class SlideFieldBaker {
-  *paint({ sample, view, width, height, gpu }, transfer = false) {
+  *paint({ sample, view, width, height, gpu, darkfield }, transfer = false) {
     if (gpu && (!this.optics || this.optics.gl.isContextLost())) {
       // The local fallback yields between passes on this private surface.
       const gl = slideContext(slideCanvas(), !transfer)
@@ -368,7 +399,7 @@ class SlideFieldBaker {
     const sx = width / view.width,
       sy = height / view.height
     ctx.setTransform(sx, 0, 0, sy, -view.left * sx, -view.top * sy)
-    yield* substratePasses(ctx, sample, optics, view, transfer && gpu)
+    yield* substratePasses(ctx, sample, optics, view, transfer && gpu, darkfield)
     if (optics?.gl.isContextLost()) throw new Error('Background WebGL context lost')
     if (transfer) {
       const image = (optics ? optics.gl.canvas : field).transferToImageBitmap()

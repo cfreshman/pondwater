@@ -1,6 +1,6 @@
 'use strict'
 
-importScripts('water.js', 'plants.js', 'optics.js', 'particles.js', 'brightfield.js')
+importScripts('water.js', 'plants.js', 'optics.js', 'particles.js', 'brightfield.js', 'darkfield.js')
 
 const baker = new SlideFieldBaker()
 self.onmessage = ({ data }) => {

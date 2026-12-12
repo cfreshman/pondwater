@@ -4,10 +4,39 @@ const { readFileSync } = require('node:fs')
 const { resolve } = require('node:path')
 const { compileFunction } = require('node:vm')
 
-const source = ['water', 'brightfield', 'darkfield']
+const source = ['water', 'plants', 'optics', 'brightfield', 'darkfield']
   .map((name) => readFileSync(resolve(__dirname, '..', name + '.js'), 'utf8'))
   .join('\n')
-const scatterPixels = compileFunction(source + '; return scatterPixels')()
+const { scatterPixels, plantPages, makePlant, randomStream } = compileFunction(
+  source + '; return {scatterPixels, plantPages, makePlant, randomStream}',
+)()
+
+function tiles(bed, darkfield) {
+  const view = { width: 1000, height: 1000, left: 0, top: 0 }
+  return plantPages({ ...view, beds: [bed] }, view, 2, darkfield).flatMap((p) => p.tiles)
+}
+
+test('darkfield exposes each shoot independently but retains the connected walls of its cells', () => {
+  const bed = makePlant('branch', 500, 500, 174, 0.2, false, randomStream(1))
+  assert(bed.shape.shoots > 1 && bed.shape.spans.length > bed.shape.shoots)
+  assert.equal(tiles(bed, false).length, 1)
+  const parts = tiles(bed, true)
+  assert.equal(parts.length, bed.shape.shoots)
+  assert(parts.every((tile) => tile.width > 0 && tile.height > 0 && tile.pieces.length === 1))
+})
+
+test('crossing strands have independent pigment, with one drawing per strand across the wrap', () => {
+  const bed = makePlant('thread', 500, 500, 174, 0.2, false, randomStream(2))
+  const { strands, debris } = bed.shape
+  assert(strands.length > 1)
+  assert.equal(tiles(bed, false).length, 1)
+  const count = strands.length + debris.length
+  assert.equal(tiles(bed, true).length, count)
+  bed.x = 0
+  const wrapped = tiles(bed, true)
+  assert.equal(wrapped.length, count)
+  assert(wrapped.some((tile) => tile.pieces.length === 2))
+})
 
 test('darkfield leaves open water black and resolves a brighter edge on the specimen', () => {
   const pixels = new Uint8ClampedArray(15 * 4)

@@ -38,6 +38,10 @@ function strandBend(s, t) {
   )
 }
 
+function strandSteps(s) {
+  return Math.max(6, Math.ceil(s.length / 21), Math.ceil(s.period * 4))
+}
+
 function growThreads(g, extent, loose, r) {
   const radius = (loose ? 2.1 : 3.7) * plantScale(r, 1.35)
   const count = loose ? 1 : 1 + poisson(0.1 + 2.1 * r() ** 2.5, r)
@@ -64,7 +68,7 @@ function growThreads(g, extent, loose, r) {
     g.strands.push(s)
     const co = Math.cos(s.angle),
       si = Math.sin(s.angle)
-    const steps = Math.max(6, Math.ceil(length / 21), Math.ceil(s.period * 4))
+    const steps = strandSteps(s)
     let x, y
     for (let j = 0; j <= steps; j++) {
       const t = j / steps,

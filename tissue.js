@@ -578,10 +578,6 @@ class Tissue extends SlideOptics {
   viewport() {
     this.gl.viewport(0, 0, this.gl.drawingBufferWidth, this.gl.drawingBufferHeight)
   }
-  exposeDarkPlate(surface, pond, view) {
-    this.darkPlate ||= new DarkfieldPlate(this.gl)
-    this.darkPlate.expose(surface, this.tex, pond.seed, view)
-  }
   draw(pond, view, darkfield = false) {
     const gl = this.gl,
       u = this.u

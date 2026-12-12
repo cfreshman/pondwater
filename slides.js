@@ -10,8 +10,30 @@ class SlideQueue {
   constructor(onReady) {
     this.onReady = onReady
     this.slides = []
+    this.darkfield = false
     this.sequence = 0
     this.workerAvailable = typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined'
+  }
+
+  setDarkfield(value) {
+    if (value === this.darkfield) return
+    this.darkfield = value
+    const ready = this.alternate?.field
+    this.alternate = null
+    // Preserve the settled ponds, but retire their previous exposures. A late
+    // worker reply will no longer belong to any slide in the queue.
+    this.slides = this.slides.map((slide) => {
+      releaseField(slide.field)
+      return { ...slide, id: ++this.sequence, field: null }
+    })
+    this.schedule()
+    return ready
+  }
+
+  prepareAlternate(pond) {
+    releaseField(this.alternate?.field)
+    this.alternate = { id: ++this.sequence, pond }
+    this.schedule()
   }
 
   configure(view, width, height, gpu, first, tardigrade) {
@@ -48,6 +70,9 @@ class SlideQueue {
     if (!this.rendering) {
       const unpainted = this.slides.find((slide) => !slide.direct && !slide.field)
       if (unpainted) this.startField(unpainted)
+      // Once both spares are ready, the idle worker can take the cost of
+      // switching illumination off the input path for this slide, too.
+      else if (this.worker && this.alternate && !this.alternate.field) this.startField(this.alternate)
     }
     if (this.passes) {
       try {
@@ -94,6 +119,7 @@ class SlideQueue {
       width: this.width,
       height: this.height,
       gpu: this.gpu,
+      darkfield: slide === this.alternate ? !this.darkfield : this.darkfield,
     }
     if (this.workerAvailable) {
       try {
@@ -136,7 +162,7 @@ class SlideQueue {
   }
 
   finishField(field) {
-    if (this.slides.includes(this.rendering)) this.rendering.field = field
+    if (this.slides.includes(this.rendering) || this.rendering === this.alternate) this.rendering.field = field
     else releaseField(field)
     this.rendering = this.passes = null
   }

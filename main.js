@@ -13,7 +13,7 @@ const ground = substrate.getContext('2d', { alpha: false })
 const water = waterCanvas.getContext('2d')
 const darkSubstrate = document.getElementById('dark-substrate')
 const illuminationSwitch = document.querySelector('.illumination')
-let darkfield = false, darkPlateReady = false
+let darkfield = false, darkPlateReady = false, brightPlateReady = false
 try { darkfield = localStorage.getItem('pondwater.illumination') === 'darkfield' } catch {}
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)')
 const phone = isPhoneScreen(
@@ -40,6 +40,10 @@ let lastTime = null,
 let slideChange = 'idle'
 
 function showIllumination() {
+  const field = upcoming.setDarkfield(darkfield)
+  if (field) exposeField(field)
+  // A direct darkfield exposure reuses the transmitted-light texture.
+  else if (!darkfield && brightPlateReady) tissue?.substrate(substrate)
   document.documentElement.classList.toggle('darkfield', darkfield)
   illuminationSwitch.textContent = darkfield ? 'brightfield' : 'darkfield'
   illuminationSwitch.setAttribute('aria-label', 'Switch to ' + illuminationSwitch.textContent)
@@ -128,22 +132,38 @@ function isPhoneScreen(width, height, touches, coarse) {
 function drawingRatio(width, height, dpr) {
   return Math.min(dpr || 1, Math.sqrt(2400000 / Math.max(1, width * height)))
 }
-function paint(scene = pond) {
-  if (!scene) return
-  if (darkfield && !darkPlateReady) {
+function exposeField(field) {
+  let ctx = ground
+  if (darkfield) {
     if (darkSubstrate.width !== substrate.width) darkSubstrate.width = substrate.width
     if (darkSubstrate.height !== substrate.height) darkSubstrate.height = substrate.height
-    if (tissue) tissue.exposeDarkPlate(darkSubstrate, pond, view)
-    else scatterRaster(substrate, darkSubstrate, substrate.width / view.width, 'plate')
-    darkPlateReady = true
+    ctx = darkSubstrate.getContext('2d', { alpha: false })
+    ctx.setTransform(ground.getTransform())
   }
+  if (field) {
+    ctx.save()
+    ctx.resetTransform()
+    ctx.globalCompositeOperation = 'copy'
+    ctx.drawImage(field, 0, 0)
+    ctx.restore()
+    releaseField(field)
+    if (darkfield) tissue?.viewport()
+    else tissue?.substrate(substrate)
+  } else drawSubstrate(ctx, pond, tissue, view, darkfield)
+  if (darkfield) darkPlateReady = true
+  else brightPlateReady = true
+}
+function paint(scene = pond) {
+  if (!scene) return
+  if (!(darkfield ? darkPlateReady : brightPlateReady)) exposeField()
   drawSlide(water, scene, Boolean(tissue), view, substrate, darkfield)
   if (tissue) tissue.draw(scene, view, darkfield)
 }
 
-function drawField() {
-  drawSubstrate(ground, pond, tissue, view)
-  darkPlateReady = false
+function drawField(field) {
+  brightPlateReady = darkPlateReady = false
+  exposeField(field)
+  upcoming.prepareAlternate(pond)
   paint()
 }
 function fit() {
@@ -184,18 +204,7 @@ function presentSlide() {
   if (!slide) return
   pond = slide.pond
   poses = new SlideFrames()
-  darkPlateReady = false
-  if (slide.field) {
-    ground.save()
-    ground.resetTransform()
-    ground.globalCompositeOperation = 'copy'
-    ground.drawImage(slide.field, 0, 0)
-    ground.restore()
-    releaseField(slide.field)
-    // Upload from the display canvas so WebGL applies its normal Y flip.
-    if (tissue) tissue.substrate(substrate)
-    paint()
-  } else drawField()
+  drawField(slide.field)
   revealSlide()
   resume()
 }

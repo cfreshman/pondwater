@@ -379,10 +379,7 @@ function branchChamber(path, s, start, end, width, shift, roundness) {
   path.closePath()
 }
 
-// Trace the two sides of a shoot with one shared normal at each joint.
-// Only the free end has a rounded terminal wall.
-function branchWalls(spans, divisions) {
-  const wall = new Path2D()
+function* shootRanges(spans) {
   for (let first = 0; first < spans.length; ) {
     let last = first
     while (last + 1 < spans.length) {
@@ -391,6 +388,16 @@ function branchWalls(spans, divisions) {
       if (Math.abs(a.x + a.dx - b.x) + Math.abs(a.y + a.dy - b.y) > 1e-6) break
       last++
     }
+    yield { first, last }
+    first = last + 1
+  }
+}
+
+// Trace the two sides of a shoot with one shared normal at each joint.
+// Only the free end has a rounded terminal wall.
+function branchWalls(spans, divisions) {
+  const wall = new Path2D()
+  for (const { first, last } of shootRanges(spans)) {
     const upper = [],
       lower = []
     for (let i = first; i <= last + 1; i++) {
@@ -430,19 +437,17 @@ function branchWalls(spans, divisions) {
     )
     for (let j = lower.length - 2; j >= 0; j--) wall.lineTo(lower[j].x, lower[j].y)
     wall.closePath()
-    first = last + 1
   }
   return wall
 }
 
-function branchingAlga(ctx, g, rng) {
+function branchingAlga(ctx, g, rng, family = rng()) {
   const divisions = new Path2D(),
     walls = branchWalls(g.spans, divisions),
     shadow = new Path2D(),
     granules = new Path2D()
   const tones = ['#c8d943', '#aec832', '#96b62b', '#769721', '#566f1b']
-  const plastids = tones.map(() => new Path2D()),
-    family = rng()
+  const plastids = tones.map(() => new Path2D())
   for (const s of g.spans) {
     const withdrawn = rng() < 0.19
     const start = 0.014 + rng() * (withdrawn ? 0.36 : 0.045)
@@ -616,32 +621,71 @@ function greenColony(ctx, colony, rng) {
   ctx.restore()
 }
 
-function drawBed(ctx, b, x, y) {
+// Several optical surfaces can move together as one bed.
+// Draw these parts once, in order, so both illuminations use the same pigment
+// pattern even when several wrapped copies of the plant are visible.
+function* plantLayers(b, separate) {
   const rng = randomStream(b.seed ^ 0x68754a1),
     g = b.shape
-  ctx.save()
-  ctx.translate(x, y)
-  ctx.rotate(b.angle)
-  if (g.strands) {
-    for (const s of g.strands) algalStrand(ctx, s, rng)
-    for (const d of g.debris) floc(ctx, d.x, d.y, d.size, rng)
-  } else if (b.kind === 'branch') branchingAlga(ctx, g, rng)
-  else if (g.cells) leafFragment(ctx, g, rng)
-  else if (g.colonies) {
-    for (const colony of g.colonies) greenColony(ctx, colony, rng)
-  } else {
-    if (g.flocSize) floc(ctx, 0, 0, g.flocSize, rng)
-    for (const shell of g.shells)
-      diatom(ctx, shell.x, shell.y, shell.half, shell.angle, rng, g.flocSize ? 0.74 : 0.85, shell.width)
+  function round(x, y, r, draw) {
+    return { left: x - r, top: y - r, right: x + r, bottom: y + r, draw }
   }
-  ctx.restore()
+  function shoot(spans, draw) {
+    const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity, draw }
+    for (const s of spans) {
+      includePlantBounds(bounds, s.x, s.y, s.radius + 2)
+      includePlantBounds(bounds, s.x + s.dx, s.y + s.dy, s.radius + 2)
+    }
+    return bounds
+  }
+  if (g.strands) {
+    let start = 0
+    for (const s of g.strands) {
+      const end = start + strandSteps(s)
+      const draw = (ctx) => algalStrand(ctx, s, rng)
+      yield separate ? shoot(g.spans.slice(start, end), draw) : { draw }
+      start = end
+    }
+    for (const d of g.debris)
+      yield round(d.x, d.y, d.size * 1.55 + 2, (ctx) => floc(ctx, d.x, d.y, d.size, rng))
+  } else if (b.kind === 'branch' && separate) {
+    const family = rng()
+    for (const { first, last } of shootRanges(g.spans)) {
+      const spans = g.spans.slice(first, last + 1)
+      yield shoot(spans, (ctx) => branchingAlga(ctx, { spans }, rng, family))
+    }
+  } else if (b.kind === 'branch') yield { ...g, draw: (ctx) => branchingAlga(ctx, g, rng) }
+  else if (g.cells) yield { ...g, draw: (ctx) => leafFragment(ctx, g, rng) }
+  else if (g.colonies) {
+    for (const c of g.colonies)
+      yield round(c.x, c.y, c.radius * 1.09 + 1, (ctx) => greenColony(ctx, c, rng))
+  } else {
+    if (g.flocSize) yield round(0, 0, g.flocSize * 1.55 + 2, (ctx) => floc(ctx, 0, 0, g.flocSize, rng))
+    for (const s of g.shells)
+      yield round(s.x, s.y, s.half + 2, (ctx) =>
+        diatom(ctx, s.x, s.y, s.half, s.angle, rng, g.flocSize ? 0.74 : 0.85, s.width))
+  }
+}
+
+function drawBed(ctx, b) {
+  for (const layer of plantLayers(b, false)) layer.draw(ctx)
+}
+
+function plantCrop(layer, piece) {
+  return {
+    ...piece,
+    left: Math.max(layer.left - 5, piece.left),
+    top: Math.max(layer.top - 5, piece.top),
+    right: Math.min(layer.right + 5, piece.right),
+    bottom: Math.min(layer.bottom + 5, piece.bottom),
+  }
 }
 
 // Filter the high-resolution specimen before compositing it onto the slide.
 // Convolve premultiplied color when native canvas filters are unavailable.
-function softenArtwork(source, sigma) {
+function softenArtwork(source, sigma, readback = false) {
   const canvas = slideCanvas()
-  const ctx = canvas.getContext('2d')
+  const ctx = canvas.getContext('2d', { willReadFrequently: readback })
   if ('filter' in ctx) {
     canvas.width = source.width
     canvas.height = source.height
@@ -660,7 +704,7 @@ function softenArtwork(source, sigma) {
   const scratch = slideCanvas()
   scratch.width = w
   scratch.height = h
-  const temporary = scratch.getContext('2d')
+  const temporary = scratch.getContext('2d', { willReadFrequently: readback })
   const weights = [1, 8, 28, 56, 69, 56, 28, 8, 1]
   const step = (sigma * scale) / Math.SQRT2
   for (let axis = 0; axis < 2; axis++) {
@@ -686,21 +730,24 @@ function focusLoss(z) {
 
 // The microscope is orthographic. Height varies continuously across a tilted
 // specimen. Interpolate nearby blur radii and transmitted contrast along that slope.
-function plantRaster(b, ratio, left, top, right, bottom) {
+function plantRaster(ratio, left, top, right, bottom, draw, readback = false) {
   const source = slideCanvas()
   source.width = Math.max(1, Math.ceil((right - left) * ratio))
   source.height = Math.max(1, Math.ceil((bottom - top) * ratio))
   const width = source.width / ratio,
     height = source.height / ratio
-  const local = source.getContext('2d')
+  const local = source.getContext('2d', { willReadFrequently: readback })
   local.setTransform(ratio, 0, 0, ratio, -left * ratio, -top * ratio)
   local.globalCompositeOperation = 'multiply'
-  drawBed(local, { ...b, angle: 0 }, 0, 0)
+  draw(local)
   return { canvas: source, ratio, left, top, width, height, opacity: 1 }
 }
 
-function plantArtwork(b, ratio, left, top, right, bottom) {
-  const result = plantRaster(b, ratio, left, top, right, bottom)
+function plantArtwork(b, ratio, left, top, right, bottom, layer) {
+  // Darkfield artwork is read back for scattering. Keep these small rasters
+  // in CPU memory to avoid waiting for the GPU once per fragment.
+  const draw = layer ? layer.draw : (ctx) => drawBed(ctx, b)
+  const result = plantRaster(ratio, left, top, right, bottom, draw, Boolean(layer))
   const { canvas: source, width, height } = result
   const middle = plantHeight(b, left + width / 2, top + height / 2)
   const spread = (Math.abs(b.dzdx) * width + Math.abs(b.dzdy) * height) / 2
@@ -711,7 +758,7 @@ function plantArtwork(b, ratio, left, top, right, bottom) {
     const amount = focusLoss(middle)
     result.opacity = 1 - 0.8 * amount
     if (amount * ratio > 0.25) {
-      result.canvas = softenArtwork(source, amount * ratio)
+      result.canvas = softenArtwork(source, amount * ratio, Boolean(layer))
       source.width = source.height = 0
     }
     return result
@@ -719,7 +766,7 @@ function plantArtwork(b, ratio, left, top, right, bottom) {
   const output = slideCanvas()
   output.width = source.width
   output.height = source.height
-  const out = output.getContext('2d')
+  const out = output.getContext('2d', { willReadFrequently: Boolean(layer) })
   out.globalCompositeOperation = 'lighter'
   out.imageSmoothingQuality = 'high'
   const intervals = range * ratio < 0.24 ? 0 : range * ratio < 1.2 ? 1 : 2
@@ -727,12 +774,12 @@ function plantArtwork(b, ratio, left, top, right, bottom) {
   for (let i = 0; i <= intervals; i++) {
     const amount = intervals ? low + (range * i) / intervals : (low + high) / 2
     let part
-    if (amount * ratio > 0.25) part = softenArtwork(source, amount * ratio)
+    if (amount * ratio > 0.25) part = softenArtwork(source, amount * ratio, Boolean(layer))
     else {
       part = slideCanvas()
       part.width = source.width
       part.height = source.height
-      part.getContext('2d').drawImage(source, 0, 0)
+      part.getContext('2d', { willReadFrequently: Boolean(layer) }).drawImage(source, 0, 0)
     }
     const plane = part.getContext('2d')
     const dx = (gradientScale * b.dzdx * part.width) / width,
@@ -755,6 +802,19 @@ function plantArtwork(b, ratio, left, top, right, bottom) {
   source.width = source.height = 0
   result.canvas = output
   return result
+}
+
+// Canvas fallback and drifting fragments use the same independent exposures.
+function* darkPlantArtwork(piece, ratio) {
+  for (const layer of plantLayers(piece.b, true)) {
+    const { left, top, right, bottom } = plantCrop(layer, piece)
+    const art = plantArtwork(piece.b, ratio, left, top, right, bottom, layer)
+    const source = art.canvas
+    const visible = right > left && bottom > top
+    if (visible) art.canvas = darkArtwork(source, ratio, 'plant')
+    source.width = source.height = 0
+    if (visible) yield art
+  }
 }
 
 function placePlant(ctx, b, x, y, image) {
@@ -801,14 +861,14 @@ function visibleFixedBeds(pond, view) {
   return visible
 }
 
-function drawSubstrate(ctx, pond, optics, view) {
-  const passes = substratePasses(ctx, pond, optics, view)
+function drawSubstrate(ctx, pond, optics, view, darkfield = false) {
+  const passes = substratePasses(ctx, pond, optics, view, false, darkfield)
   while (!passes.next().done) {
     // The visible slide is being painted synchronously.
   }
 }
 
-function* substratePasses(ctx, pond, optics, view, keepOnGPU = false) {
+function* substratePasses(ctx, pond, optics, view, keepOnGPU = false, darkfield = false) {
   const w = pond.width,
     h = pond.height,
     rng = randomStream(pond.seed ^ 0x54e191)
@@ -847,7 +907,7 @@ function* substratePasses(ctx, pond, optics, view, keepOnGPU = false) {
   yield
   if (optics) {
     optics.substrate(ctx.canvas)
-    yield* optics.plate.exposurePasses(ctx, soft, pond, view, keepOnGPU)
+    yield* optics.plate.exposurePasses(ctx, soft, pond, view, keepOnGPU, darkfield)
   } else {
     const blurred = softenArtwork(soft, 0.74 * sx)
     ctx.imageSmoothingQuality = 'high'
@@ -855,11 +915,17 @@ function* substratePasses(ctx, pond, optics, view, keepOnGPU = false) {
     ctx.drawImage(blurred, left, top, right - left, bottom - top)
     blurred.width = blurred.height = 0
     ctx.globalAlpha = 1
-    for (const { b, x, y, left, top, right, bottom } of visibleFixedBeds(pond, view)) {
-      const image = plantArtwork(b, sx, left, top, right, bottom)
-      placePlant(ctx, b, x, y, image)
-      image.canvas.width = image.canvas.height = 0
-      yield
+    const pieces = visibleFixedBeds(pond, view)
+    if (darkfield) {
+      scatterRaster(ctx.canvas, ctx.canvas, sx, 'plate')
+      yield* scatterPlants(ctx, pieces, sx)
+    } else {
+      for (const { b, x, y, left, top, right, bottom } of pieces) {
+        const image = plantArtwork(b, sx, left, top, right, bottom)
+        placePlant(ctx, b, x, y, image)
+        image.canvas.width = image.canvas.height = 0
+        yield
+      }
     }
   }
   ctx.restore()
@@ -1568,11 +1634,20 @@ function drawLooseBed(ctx, b, x, y, ratio, darkfield) {
   let cached = looseArtwork.get(source)
   if (!cached || cached.ratio !== ratio) {
     const g = b.shape
-    cached = plantArtwork(b, ratio, g.left - 5, g.top - 5, g.right + 5, g.bottom + 5)
+    cached = { ratio, left: g.left - 5, top: g.top - 5, right: g.right + 5, bottom: g.bottom + 5 }
     looseArtwork.set(source, cached)
   }
-  if (darkfield) cached.dark ||= { ...cached, canvas: darkArtwork(cached.canvas, ratio, 'plant') }
-  placePlant(ctx, b, x, y, darkfield ? cached.dark : cached)
+  const { left, top, right, bottom } = cached
+  if (darkfield) {
+    cached.dark ||= plantRaster(ratio, left, top, right, bottom, (local) => {
+      const piece = { b: { ...b, angle: 0 }, x: 0, y: 0, left, top, right, bottom }
+      const passes = scatterPlants(local, [piece], ratio)
+      while (!passes.next().done) {
+        // Cache the complete fragment before it starts drifting.
+      }
+    })
+  } else cached.bright ||= plantArtwork(b, ratio, left, top, right, bottom)
+  placePlant(ctx, b, x, y, darkfield ? cached.dark : cached.bright)
 }
 
 function drawSuspension2D(ctx, pond) {
