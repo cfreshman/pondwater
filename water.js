@@ -1357,7 +1357,7 @@ class Pond {
     }
     this.remnants = this.remnants.filter((c) => c.fade > 0)
     this.fluid.step(dt)
-    if (this.volvox) swimVolvox(this.volvox, this, dt)
+    for (const colony of this.volvox) swimVolvox(colony, this, dt)
     this.microbes?.step(this, dt)
     this.driftPlantMatter(dt)
     this.foodClock += dt * (0.82 + 0.3 * Math.sin(this.time * 0.049)) * Math.sqrt(this.conditions.sediment)
@@ -1373,7 +1373,8 @@ class Pond {
         f.y = wrap(f.y + v.y * dt + (this.random() - 0.5) * wiggle * Math.sqrt(dt), this.height)
       }
     for (const c of this.cells) this.move(c, dt)
-    if (this.volvox) settleVolvoxContact(this.volvox, this, dt)
+    for (const colony of this.volvox) settleVolvoxContact(colony, this, dt)
+    separateVolvox(this.volvox, this, dt)
     this.collide()
     this.grips = this.grips.filter((link) => this.grapple(link, dt))
     let area = this.cells.reduce((sum, c) => sum + c.area, 0)
@@ -1422,9 +1423,9 @@ class Pond {
   resize(w, h) {
     const sx = w / this.width,
       sy = h / this.height
-    if (this.volvox) {
-      this.volvox.x *= sx
-      this.volvox.y *= sy
+    for (const colony of this.volvox) {
+      colony.x *= sx
+      colony.y *= sy
     }
     for (const list of [
       this.cells,

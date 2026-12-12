@@ -43,10 +43,11 @@ const {
   seedVolvox,
   swimVolvox,
   settleVolvoxContact,
+  separateVolvox,
   volvoxBasis,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES,streamCytoplasm,seedVolvox,swimVolvox,settleVolvoxContact,volvoxBasis}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES,streamCytoplasm,seedVolvox,swimVolvox,settleVolvoxContact,separateVolvox,volvoxBasis}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -61,27 +62,39 @@ function specimen(pond, form, heading, lineage) {
   return c
 }
 
-test('Volvox is occasional, has hollow and brooding forms, and reproduces its geometry from a slide seed', () => {
+test('Volvox patches include lone colonies, groups and dense blooms near the fixed focal plane', () => {
   const sample = { width: 1000, height: 560, shelter: () => 0.1 }
   let count = 0,
+    lone = 0,
+    groups = 0,
+    blooms = 0,
+    centered = 0,
+    total = 0,
     hollow = 0,
     mature = 0
   for (let seed = 0; seed < 320; seed++) {
-    const c = seedVolvox({ ...sample, seed })
-    if (!c) continue
+    const colonies = seedVolvox({ ...sample, seed })
+    if (!colonies.length) continue
     count++
-    if (c.daughters.length) mature++
-    else hollow++
-    for (const d of c.daughters) assert(Math.hypot(d.x, d.y, d.z) + d.radius < c.radius)
-    if (count === 1) assert.deepEqual(c.vertices, seedVolvox({ ...sample, seed }).vertices)
+    if (colonies.length === 1) lone++
+    else if (colonies.length >= 10) blooms++
+    else groups++
+    for (const c of colonies) {
+      total++
+      if (Math.abs(c.z) < c.radius * 0.2) centered++
+      if (c.daughters.length) mature++
+      else hollow++
+      for (const d of c.daughters) assert(Math.hypot(d.x, d.y, d.z) + d.radius < c.radius)
+    }
   }
-  assert(count > 25 && count < 68)
-  assert(hollow > 0 && mature > 0)
+  assert(count > 30 && count < 90)
+  assert(lone > 0 && groups > 0 && blooms > 0 && hollow > 0 && mature > 0)
+  assert(centered > 0.6 * total)
 })
 
 test('a Volvox rolls rigidly, follows the water and displaces a swimmer touching its gel', () => {
   const pond = new Pond(1000, 560, 26),
-    c = pond.volvox
+    c = pond.volvox[0]
   assert(c)
   const d = { ...c },
     other = {
@@ -120,9 +133,21 @@ test('a Volvox rolls rigidly, follows the water and displaces a swimmer touching
   frames.capture(pond)
   c.x = 1
   c.roll += 0.4
-  const view = frames.sample(pond, 0.5).volvox
+  const view = frames.sample(pond, 0.5).volvox[0]
   assert.equal(view.x, 0)
   assert(Math.abs(view.roll - (c.roll - 0.2)) < 1e-9 && view.vertices === c.vertices)
+})
+
+test('neighboring Volvox separate on contact and can pass at different depths', () => {
+  const p = { width: 1000, height: 560 },
+    a = { x: 500, y: 200, z: 0, radius: 30, angle: 0 },
+    b = { ...a, x: 546 }
+  separateVolvox([a, b], p, 1 / 30)
+  assert(b.x - a.x > 46)
+  const gap = b.x - a.x
+  b.z = 65
+  separateVolvox([a, b], p, 1 / 30)
+  assert.equal(b.x - a.x, gap)
 })
 
 test('a bending worm has tangent-continuous skin all the way around its tapered ends', () => {

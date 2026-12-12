@@ -536,7 +536,7 @@ class Tissue extends SlideOptics {
     gl.clearColor(0, 0, 0, 0)
     gl.clear(gl.COLOR_BUFFER_BIT)
     this.particles.draw(pond, view)
-    if (pond.volvox) this.volvox.draw(pond.volvox, pond, view)
+    if (pond.volvox?.length) this.volvox.draw(pond.volvox, pond, view)
     gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
     gl.uniform2f(u.viewSize, view.width, view.height)

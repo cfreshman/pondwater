@@ -13,7 +13,7 @@ class SlideFrames {
     this.serial = 0
     this.previousTime = null
     this.bacteria = { agents: [] }
-    this.view = { cells: [], remnants: [], silt: [], food: [], beds: [], microbes: null }
+    this.view = { cells: [], remnants: [], silt: [], food: [], beds: [], microbes: null, volvox: [] }
   }
 
   remember(item, cell) {
@@ -87,8 +87,7 @@ class SlideFrames {
     for (const b of pond.beds) if (b.loose) this.remember(b, false)
     for (const f of pond.food) this.remember(f, false)
     for (const f of pond.silt) this.remember(f, false)
-    if (pond.volvox) {
-      const c = pond.volvox
+    for (const c of pond.volvox) {
       this.remember(c, false)
       const old = this.history.get(c)
       old.roll = c.roll
@@ -188,18 +187,21 @@ class SlideFrames {
     this.sampleGroup(pond.food, v.food, pond, a)
     v.microbes = pond.microbes ? this.bacteria : null
     if (v.microbes) this.sampleGroup(pond.microbes.agents, v.microbes.agents, pond, a)
-    v.volvox = pond.volvox
-    const old = pond.volvox && this.history.get(pond.volvox)
-    if (old && old.serial === this.serial) {
-      const c = pond.volvox,
-        out = old.view
+    v.volvox.length = pond.volvox.length
+    for (let i = 0; i < pond.volvox.length; i++) {
+      const c = pond.volvox[i], old = this.history.get(c)
+      if (!old || old.serial !== this.serial) {
+        v.volvox[i] = c
+        continue
+      }
+      const out = old.view
       out.x = frameCoordinate(old.x, c.x, pond.width, a)
       out.y = frameCoordinate(old.y, c.y, pond.height, a)
       out.z = old.z + (c.z - old.z) * a
       out.angle = old.angle + turn(old.angle, c.angle) * a
       out.roll = old.roll + (c.roll - old.roll) * a
       out.tilt = old.tilt + (c.tilt - old.tilt) * a
-      v.volvox = out
+      v.volvox[i] = out
     }
     return v
   }

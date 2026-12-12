@@ -10,34 +10,81 @@ const VOLVOX_MATRIX = 0,
 
 function seedVolvox(pond) {
   const r = randomStream(pond.seed ^ 0x6fc73e91)
-  if (r() >= 1 / 7) return null
-  const radius = Math.min(33 + 37 * r() ** 1.35, 0.39 * Math.min(pond.width, pond.height))
-  const colony = {
-    radius,
-    x: 0,
-    y: 0,
-    angle: TAU * r(),
-    roll: TAU * r(),
-    tilt: (r() - 0.5) * 0.76,
-    speed: radius * (0.19 + 0.2 * r()),
-    spin: (0.64 + 0.7 * r()) * (r() < 0.5 ? -1 : 1),
-    asymmetry: 0.025 + 0.074 * r(),
-    restZ: -radius * (0.17 + 0.73 * r()),
-    daughters: [],
-    vertices: null,
-  }
-  colony.z = colony.restZ
-  // Prefer a pocket of open water without requiring one particular habitat.
-  let lowestCover = Infinity
+  const plankton = Math.sqrt(pond.conditions?.plankton ?? 1)
+  if (r() >= 0.12 + 0.076 * plankton) return []
+  const fraction = Math.min(1.4, (pond.width * pond.height) / REFERENCE_AREA)
+  // A pipette can catch the fringe or the concentrated centre of a patch.
+  const abundance = (0.3 + 19 * r() ** 4.0) * (0.56 + 0.48 * plankton) * fraction
+  const count = Math.min(Math.max(2, Math.round(26 * fraction)), 1 + poisson(abundance, r))
+  let lowestCover = Infinity,
+    centerX = 0,
+    centerY = 0
   for (let i = 0; i < 7; i++) {
     const site = { x: r() * pond.width, y: r() * pond.height }
     const cover = pond.shelter(site)
     if (cover < lowestCover) {
-      colony.x = site.x
-      colony.y = site.y
+      centerX = site.x
+      centerY = site.y
       lowestCover = cover
     }
     if (cover < 0.17) break
+  }
+  const familyRadius = 34 + 29 * r(),
+    patchAngle = r() * TAU
+  const spread = familyRadius * (1.6 + 1.36 * r()) * Math.sqrt(count)
+  const aspect = 0.55 + 0.4 * r(),
+    co = Math.cos(patchAngle),
+    si = Math.sin(patchAngle)
+  const colonies = []
+  for (let i = 0; i < count; i++) {
+    const age = r()
+    const radius = Math.min(
+      familyRadius * (0.34 + 0.88 * age ** 0.71),
+      0.39 * Math.min(pond.width, pond.height),
+    )
+    const level = 2 * r() - 1
+    const z = radius * level * (0.11 + 0.33 * level * level)
+    let x = centerX,
+      y = centerY,
+      best = -Infinity
+    for (let attempt = 0; i > 0 && attempt < 24; attempt++) {
+      const along = (r() - r()) * spread,
+        across = (r() - r()) * spread * aspect
+      const px = wrap(centerX + co * along - si * across, pond.width),
+        py = wrap(centerY + si * along + co * across, pond.height)
+      let clearance = Infinity
+      for (const other of colonies) {
+        const dx = offset(px - other.x, pond.width),
+          dy = offset(py - other.y, pond.height)
+        clearance = Math.min(clearance, Math.hypot(dx, dy, z - other.z) - radius - other.radius)
+      }
+      if (clearance > best) {
+        x = px
+        y = py
+        best = clearance
+      }
+      if (clearance > 0) break
+    }
+    colonies.push(makeVolvox(r, radius, age, x, y, z))
+  }
+  return colonies
+}
+
+function makeVolvox(r, radius, age, x, y, z) {
+  const colony = {
+    radius,
+    x,
+    y,
+    z,
+    restZ: z,
+    angle: TAU * r(),
+    roll: TAU * r(),
+    tilt: (r() - 0.5) * 0.38,
+    speed: radius * (0.19 + 0.2 * r()),
+    spin: (0.64 + 0.7 * r()) * (r() < 0.5 ? -1 : 1),
+    asymmetry: 0.025 + 0.074 * r(),
+    daughters: [],
+    vertices: null,
   }
   const vertices = []
   function put(x, y, z, size, nx, ny, nz, tone, kind) {
@@ -72,8 +119,8 @@ function seedVolvox(pond) {
   surface(0, 0, 0, radius, 5.7 + 2.6 * r(), VOLVOX_CELL)
   // Daughter spheroids are visible at different stages inside the posterior
   // half. A young colony can still be hollow throughout.
-  const maturity = r()
-  const brood = maturity < 0.23 ? 0 : 1 + Math.floor(5.4 * r() ** 0.86)
+  const maturity = 0.57 * age + 0.43 * r()
+  const brood = age < 0.22 || maturity < 0.31 ? 0 : 1 + Math.floor(5.4 * r() ** 0.86)
   for (let i = 0; i < 130 && colony.daughters.length < brood; i++) {
     const size = radius * (0.062 + 0.145 * maturity + 0.145 * r() ** 1.35)
     const x = radius * (0.27 - 0.97 * r()),
@@ -137,7 +184,7 @@ function swimVolvox(c, pond, dt) {
   c.y = wrap(c.y + vy * dt, pond.height)
   c.angle += clamp(steering, -0.8, 0.8) * dt
   c.roll += dt * c.spin
-  c.tilt += dt * ((0.11 * (c.restZ - c.z)) / r - 0.13 * c.tilt + c.asymmetry * 0.21 * Math.sin(c.roll))
+  c.tilt += dt * ((0.25 * (c.restZ - c.z)) / r - 0.26 * c.tilt + c.asymmetry * 0.17 * Math.sin(c.roll))
   c.z += dt * c.speed * Math.sin(c.tilt)
   // Opposite forces from the body and the beating surface displace the
   // surrounding water without adding net linear momentum to the slide.
@@ -185,6 +232,33 @@ function settleVolvoxContact(c, pond, dt) {
     c.y = wrap(c.y - ny * shift * (1 - share), pond.height)
     c.angle += ((Math.sin(c.angle) * nx - Math.cos(c.angle) * ny) * shift) / c.radius
   }
+}
+
+function separateVolvox(colonies, pond, dt) {
+  for (let i = 0; i < colonies.length; i++)
+    for (let j = 0; j < i; j++) {
+      const a = colonies[i],
+        b = colonies[j]
+      const dx = offset(a.x - b.x, pond.width),
+        dy = offset(a.y - b.y, pond.height),
+        dz = a.z - b.z
+      const touch = a.radius + b.radius,
+        squared = dx * dx + dy * dy + dz * dz
+      if (squared >= touch * touch || squared < 0.000001) continue
+      const gap = Math.sqrt(squared),
+        shift = ((touch - gap) * (1 - Math.exp(-9 * dt))) / gap
+      const part = b.radius / touch,
+        push = shift * part,
+        back = shift * (1 - part)
+      a.x = wrap(a.x + dx * push, pond.width)
+      a.y = wrap(a.y + dy * push, pond.height)
+      a.z += dz * push
+      b.x = wrap(b.x - dx * back, pond.width)
+      b.y = wrap(b.y - dy * back, pond.height)
+      b.z -= dz * back
+      a.angle += ((Math.cos(a.angle) * dy - Math.sin(a.angle) * dx) * push) / a.radius
+      b.angle -= ((Math.cos(b.angle) * dy - Math.sin(b.angle) * dx) * back) / b.radius
+    }
 }
 
 // Columns are the swimming axis and the two transverse axes as the spheroid rolls.

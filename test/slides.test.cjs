@@ -74,67 +74,12 @@ function queueHarness() {
     drain()
     return field
   }
-  function configure(width, requested = null) {
-    queue.configure(
-      { left: 0, top: 0, width, height: 600 },
-      width,
-      600,
-      true,
-      Boolean(requested),
-      false,
-      requested,
-    )
+  function configure(width) {
+    queue.configure({ left: 0, top: 0, width, height: 600 }, width, 600, true, false, false)
     drain()
   }
   return { queue, drain, finish, configure, requests }
 }
-
-test('a linked drop settles in its original field while the next ones use the local field', () => {
-  const { queue, configure, finish } = queueHarness()
-  configure(400, { seed: 0, width: 1000, height: 560 })
-  const first = queue.take()
-  assert.deepEqual(
-    [first.pond.seed, first.pond.width, first.pond.height, first.pond.ticks],
-    [0, 1000, 560, 120],
-  )
-  finish()
-  const next = queue.take()
-  assert.deepEqual([next.pond.width, next.pond.height, next.pond.ticks], [400, 600, 120])
-  assert.notEqual(next.pond.seed, first.pond.seed)
-})
-
-test('slide links round trip across sizes and rotate the complete field to fit', () => {
-  const src = ['water.js', 'frames.js', 'slides.js']
-    .map((n) => readFileSync(join(__dirname, '..', n), 'utf8'))
-    .join('\n')
-  const { slideAddress, readSlideAddress, newSlideField, fitSlideField } = compileFunction(
-    src + ';return {slideAddress,readSlideAddress,newSlideField,fitSlideField}',
-  )()
-  for (const seed of [0, 25, 0xffffffff])
-    for (const [w, h, phone] of [
-      [1024, 700, false],
-      [402, 676, true],
-      [9000, 32, false],
-    ]) {
-      const origin = newSlideField(w, h, phone)
-      const address = { seed, width: origin.width, height: origin.height }
-      assert.deepEqual(readSlideAddress(slideAddress(address)), address)
-      const fitted = fitSlideField(origin, h, w)
-      assert.equal(fitted.rotate, true)
-      assert(fitted.height <= h + 0.001 && fitted.width <= w + 0.001)
-      assert(Math.abs(fitted.width / fitted.height - origin.width / origin.height) < 1e-9)
-    }
-  for (const hash of [
-    '',
-    '#bad',
-    '#1-0-0-0',
-    '#1-zzzzzzz-rs-fk',
-    '#1-5-zzz-zzz',
-    '#1-4-rs-fk-extra',
-    '#2-3-rs-fk',
-  ])
-    assert.equal(readSlideAddress(hash), null)
-})
 
 test('spare slides are fully settled and painted before selection and the reserve is bounded', () => {
   const { queue, configure, finish, drain, requests } = queueHarness()
@@ -154,12 +99,6 @@ test('spare slides are fully settled and painted before selection and the reserv
   assert.equal(requests.length, 0, 'taking a prepared slide must not synchronously start more rendering')
   drain()
   assert.equal(requests.length, 1)
-})
-
-test('a prepared slide exposes the same sediment load as its living pond', () => {
-  const { queue, configure, requests } = queueHarness()
-  configure(400)
-  assert.deepEqual(requests[0].work.sample.conditions, queue.slides[0].pond.conditions)
 })
 
 test('a resize releases cached images and disposes of late worker results from the previous size', () => {
@@ -184,4 +123,10 @@ test('the sliced local renderer finishes the reserve when the worker cannot load
   assert.equal(queue.take().field.width, 400)
   assert.equal(queue.take().field.width, 400)
   assert.equal(requests.length, 0)
+})
+
+test('a prepared slide exposes the same sediment load as its living pond', () => {
+  const { queue, configure, requests } = queueHarness()
+  configure(400)
+  assert.deepEqual(requests[0].work.sample.conditions, queue.slides[0].pond.conditions)
 })

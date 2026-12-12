@@ -1576,8 +1576,10 @@ function drawSlide(ctx, pond, gpu, view, field) {
         view.top + view.height + 12,
         (x, y) => drawLooseBed(ctx, b, x, y, ratio),
       )
-  if (!gpu) drawSuspension2D(ctx, pond)
-  if (!gpu && pond.volvox) drawVolvox2D(ctx, pond.volvox, pond, view)
+  if (!gpu) {
+    drawSuspension2D(ctx, pond)
+    for (const colony of pond.volvox || []) drawVolvox2D(ctx, colony, pond, view)
+  }
   if (!gpu)
     for (const c of pond.remnants) {
       ctx.save()

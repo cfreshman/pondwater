@@ -12,14 +12,22 @@ uniform vec4 view;
 uniform float pixelWidth;
 out vec2 local, screenUV;
 flat out vec2 axes, light;
-flat out float blur, tone, material;
+flat out float blur, tone, material, surfaceLight;
 void main(){
   vec3 p=center+basis*site.xyz, n=basis*surface.xyz;
   float side=length(n.xy);
   vec2 dir=kind<1.5||side<.001 ? vec2(1.,0.) : n.xy/side;
+  if(kind>=1.5){
+    float tilt=(fract(13.41*surface.w)-.5)*5.4;
+    dir=mat2(cos(tilt),sin(tilt),-sin(tilt),cos(tilt))*dir;
+  }
   light=vec2(dot(vec2(-.76,-.65),dir),dot(vec2(-.76,-.65),vec2(-dir.y,dir.x)));
-  axes=kind<1.5 ? vec2(site.w) : site.w*vec2(.91+.42*side,.78+.15*surface.w);
-  blur=min(5.8,.027*abs(p.z)+.00040*p.z*p.z);
+  axes=kind<1.5 ? vec2(site.w) : site.w*vec2(.86+.15*abs(n.z),.90+.10*surface.w);
+  // The microscope stays on the slide. Even the farthest cell spreads by
+  // less than a sixth of a simulation unit and a small fraction of its radius.
+  float depthLoss=1.-exp(-.005*p.z*p.z);
+  blur=min(.16,.13*site.w)*depthLoss;
+  surfaceLight=(1.-.09*depthLoss)*(kind<1.5?1.:(.51+.49*smoothstep(-.50,.75,n.z))*(.69+.31*abs(n.z)));
   local=(2.*corner-1.)*(axes+2.9*blur+1.6*pixelWidth);
   vec2 world=p.xy+mat2(dir.x,dir.y,-dir.y,dir.x)*local;
   screenUV=(world-view.xy)/view.zw;
@@ -32,7 +40,7 @@ const volvoxFragment = `#version 300 es
 precision highp float;
 in vec2 local,screenUV;
 flat in vec2 axes, light;
-flat in float blur,tone,material;
+flat in float blur,tone,material,surfaceLight;
 uniform sampler2D slide;
 uniform mat3 basis;
 uniform float pixelWidth;
@@ -47,7 +55,6 @@ void main(){
   float sigma=sqrt(.26*r*r+blur*blur+aa*aa);
   float soft=.52*r*r/(sigma*sigma)*exp(-.5*dot(local/vec2(axes.x/r,1.),local/vec2(axes.x/r,1.))/(sigma*sigma));
   float resolved=exp(-1.4*blur*blur/(r*r+.02));
-  float throughFocus=.16+.84*exp(-.135*blur*blur);
   float face=dot(q,light)/max(.001,radial);
   float returned=0.;
   vec3 tau=vec3(0.);
@@ -64,7 +71,7 @@ void main(){
       vec3 pos=transpose(basis)*vec3(local,thickness*r);
       vec2 tex=pos.xy+.62*pos.z+tone*79.;
       float fold=noise2(tex*.28), speck=noise2(tex*.88+2.5*fold);
-      float detail=exp(-.29*blur*blur);
+      float detail=1.-.76*blur;
       float packed=.25+.98*fold+.58*speck;
       float sleeve=1.-smoothstep(.69,.88+.12*(fold-.5),radial);
       float developing=sleeve*packed*(.31+.69*thickness)*(1.-.47*tone);
@@ -81,7 +88,7 @@ void main(){
     vec2 lumen=body-vec2(.23+.12*tone,.13-.21*tone);
     float clear=1.-smoothstep(.29,.65,length(lumen*vec2(1.,1.13)));
     float sharpMass=sharp*(.044+plastid*(.79+.89*pockets)*(1.-.91*clear));
-    float mass=mix(soft,sharpMass,resolved)*throughFocus;
+    float mass=mix(soft,sharpMass,resolved)*surfaceLight;
     vec3 chlorophyll=mix(vec3(.82,.60,1.41),vec3(1.40,.99,1.98),tone);
     tau=chlorophyll*mass*(material>2.5?1.18:1.);
     float width=sqrt(.15*.15+aa*aa);
@@ -111,6 +118,7 @@ class VolvoxLayer {
     gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0)
     this.data = gl.createBuffer()
     gl.bindBuffer(gl.ARRAY_BUFFER, this.data)
+    this.slots = []
     for (const [name, size, offset] of [
       ['site', 4, 0],
       ['surface', 4, 4],
@@ -120,41 +128,56 @@ class VolvoxLayer {
       gl.enableVertexAttribArray(at)
       gl.vertexAttribPointer(at, size, gl.FLOAT, false, VOLVOX_STRIDE * 4, offset * 4)
       gl.vertexAttribDivisor(at, 1)
+      this.slots.push({ at, size, offset })
     }
     this.u = {}
     for (const name of ['basis', 'center', 'view', 'pixelWidth'])
       this.u[name] = gl.getUniformLocation(this.program, name)
   }
 
-  draw(c, pond, view) {
+  draw(colonies, pond, view) {
     const gl = this.gl,
       u = this.u
     gl.useProgram(this.program)
     gl.bindVertexArray(this.vao)
-    if (this.vertices !== c.vertices) {
-      this.vertices = c.vertices
+    if (!colonies?.length) return
+    if (this.vertices !== colonies[0].vertices) {
+      this.vertices = colonies[0].vertices
       gl.bindBuffer(gl.ARRAY_BUFFER, this.data)
-      gl.bufferData(gl.ARRAY_BUFFER, c.vertices, gl.STATIC_DRAW)
+      const mesh = new Float32Array(colonies.reduce((total, c) => total + c.vertices.length, 0))
+      let start = 0
+      for (const c of colonies) {
+        mesh.set(c.vertices, start)
+        start += c.vertices.length
+      }
+      gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW)
     }
-    gl.uniformMatrix3fv(u.basis, false, volvoxBasis(c, this.basis))
     gl.uniform4f(u.view, view.left, view.top, view.width, view.height)
     gl.uniform1f(
       u.pixelWidth,
       Math.max(view.width / gl.drawingBufferWidth, view.height / gl.drawingBufferHeight),
     )
-    aroundEdges(
-      c.x,
-      c.y,
-      c.radius + 15,
-      pond.width,
-      pond.height,
-      (x, y) => {
-        gl.uniform3f(u.center, x, y, c.z)
-        gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, c.vertices.length / VOLVOX_STRIDE)
-      },
-      null,
-      view,
-    )
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.data)
+    let first = 0
+    for (const c of colonies) {
+      for (const { at, size, offset } of this.slots)
+        gl.vertexAttribPointer(at, size, gl.FLOAT, false, VOLVOX_STRIDE * 4, (first + offset) * 4)
+      gl.uniformMatrix3fv(u.basis, false, volvoxBasis(c, this.basis))
+      aroundEdges(
+        c.x,
+        c.y,
+        c.radius + 15,
+        pond.width,
+        pond.height,
+        (x, y) => {
+          gl.uniform3f(u.center, x, y, c.z)
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, c.vertices.length / VOLVOX_STRIDE)
+        },
+        null,
+        view,
+      )
+      first += c.vertices.length
+    }
   }
 }
 
@@ -223,12 +246,17 @@ function drawVolvox2D(ctx, c, pond, view) {
         const z = c.z + b[2] * v[i] + b[5] * v[i + 1] + b[8] * v[i + 2]
         const r = v[i + 3],
           kind = v[i + 8],
-          blur = Math.min(5.8, 0.027 * Math.abs(z) + 0.0004 * z * z)
+          depthLoss = focusLoss(z),
+          blur = Math.min(0.16, 0.13 * r) * depthLoss
         const soft = kind >= VOLVOX_CELL ? blur / r : 0
         const size = r * Math.sqrt(1 + 3.5 * soft * soft)
-        ctx.globalAlpha =
-          opacity *
-          (kind >= VOLVOX_CELL ? (0.16 + 0.84 * Math.exp(-0.135 * blur * blur)) / (1 + 3.5 * soft * soft) : 1)
+        const nz = b[2] * v[i + 4] + b[5] * v[i + 5] + b[8] * v[i + 6]
+        const facing = clamp((nz + 0.5) / 1.25, 0, 1)
+        const light =
+          (1 - 0.09 * depthLoss) *
+          (0.51 + 0.49 * facing * facing * (3 - 2 * facing)) *
+          (0.69 + 0.31 * Math.abs(nz))
+        ctx.globalAlpha = opacity * (kind >= VOLVOX_CELL ? light / (1 + 3.5 * soft * soft) : 1)
         const stamp = volvoxStamp(
           kind,
           Math.min(3, Math.floor(v[i + 7] * 4)),
@@ -239,9 +267,10 @@ function drawVolvox2D(ctx, c, pond, view) {
             ny = b[1] * v[i + 4] + b[4] * v[i + 5] + b[7] * v[i + 6]
           ctx.save()
           ctx.translate(px, py)
-          ctx.rotate(Math.atan2(ny, nx))
-          const rx = size * (0.91 + 0.42 * Math.hypot(nx, ny)),
-            ry = size * (0.78 + 0.15 * v[i + 7])
+          const tilt = (((13.41 * v[i + 7]) % 1) - 0.5) * 5.4
+          ctx.rotate(Math.atan2(ny, nx) + tilt)
+          const rx = size * (0.86 + 0.15 * Math.abs(nz)),
+            ry = size * (0.9 + 0.1 * v[i + 7])
           ctx.drawImage(stamp, -rx, -ry, 2 * rx, 2 * ry)
           ctx.restore()
         } else ctx.drawImage(stamp, px - size, py - size, 2 * size, 2 * size)
