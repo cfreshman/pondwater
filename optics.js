@@ -168,6 +168,14 @@ function settledDebris(focal, distant, pond) {
   }
 }
 
+function diatomOutline(half, w) {
+  const shell = new Path2D()
+  shell.moveTo(-half, 0)
+  shell.bezierCurveTo(-half * 0.55, -w, half * 0.42, -w * 1.08, half, 0)
+  shell.bezierCurveTo(half * 0.58, w * 0.68, -half * 0.46, w, -half, 0)
+  return shell
+}
+
 function diatom(ctx, x, y, half, angle, rng, alpha = 1, width) {
   ctx.save()
   ctx.translate(x, y)
@@ -175,10 +183,7 @@ function diatom(ctx, x, y, half, angle, rng, alpha = 1, width) {
   ctx.globalAlpha = alpha
   const w = width ?? half * (0.12 + rng() * 0.13),
     chipped = rng() * 0.15 * half
-  const shell = new Path2D()
-  shell.moveTo(-half, 0)
-  shell.bezierCurveTo(-half * 0.55, -w, half * 0.42, -w * 1.08, half, 0)
-  shell.bezierCurveTo(half * 0.58, w * 0.68, -half * 0.46, w, -half, 0)
+  const shell = diatomOutline(half, w)
   ctx.strokeStyle = 'rgba(245,239,202,.79)'
   ctx.lineWidth = 1.42
   ctx.stroke(shell)
@@ -265,29 +270,36 @@ function floc(ctx, x, y, size, rng) {
   }
 }
 
-function algalStrand(ctx, s, rng) {
-  ctx.save()
-  ctx.translate(s.x, s.y)
-  ctx.rotate(s.angle)
-  const count = s.cells,
-    width = s.width,
-    length = s.length
-  const radius = (t) => width * (0.92 + 0.08 * Math.sin(t * 11 + s.phase))
-  const olive = rng()
+function strandRadius(s, t) {
+  return s.width * (0.92 + 0.08 * Math.sin(t * 11 + s.phase))
+}
+
+function strandOutline(s) {
   const membrane = new Path2D(),
-    samples = Math.max(8, count * 3)
+    samples = Math.max(8, s.cells * 3)
   for (let k = 0; k <= samples; k++) {
     const t = k / samples,
-      x = (t - 0.5) * length,
-      y = strandBend(s, t) - radius(t)
+      x = (t - 0.5) * s.length,
+      y = strandBend(s, t) - strandRadius(s, t)
     if (k) membrane.lineTo(x, y)
     else membrane.moveTo(x, y)
   }
   for (let k = samples; k >= 0; k--) {
     const t = k / samples
-    membrane.lineTo((t - 0.5) * length, strandBend(s, t) + radius(t))
+    membrane.lineTo((t - 0.5) * s.length, strandBend(s, t) + strandRadius(s, t))
   }
   membrane.closePath()
+  return membrane
+}
+
+function algalStrand(ctx, s, rng) {
+  ctx.save()
+  ctx.translate(s.x, s.y)
+  ctx.rotate(s.angle)
+  const { cells: count, width, length } = s
+  const radius = (t) => strandRadius(s, t)
+  const olive = rng()
+  const membrane = strandOutline(s)
   ctx.strokeStyle = 'rgba(243,241,212,.83)'
   ctx.lineWidth = 1.7
   ctx.stroke(membrane)
@@ -416,7 +428,7 @@ function branchWalls(spans, divisions) {
       }
       upper.push({ x: x + v * n, y: y - u * n })
       lower.push({ x: x - v * n, y: y + u * n })
-      if (i > first && i <= last) {
+      if (divisions && i > first && i <= last) {
         divisions.moveTo(x + v * n, y - u * n)
         divisions.quadraticCurveTo(x + u * n * 0.18, y + v * n * 0.18, x - v * n, y + u * n)
       }
@@ -505,6 +517,12 @@ function branchingAlga(ctx, g, rng, family = rng()) {
   ctx.stroke(divisions)
 }
 
+function traceLeafCell(wall, pts) {
+  wall.moveTo(pts[0].x, pts[0].y)
+  for (let i = 1; i < 4; i++) wall.lineTo(pts[i].x, pts[i].y)
+  wall.closePath()
+}
+
 function leafFragment(ctx, g, rng) {
   // Cross walls share vertices. Place chloroplasts inside their own cell,
   // where they can be painted together without a separate clip for every wall.
@@ -516,9 +534,7 @@ function leafFragment(ctx, g, rng) {
     const torn = pts.some((p) => neighbours.get(p) < 4)
     const dead = Number(rng() < (torn ? 0.28 : 0.055)),
       wall = tissue[dead]
-    wall.moveTo(pts[0].x, pts[0].y)
-    for (let i = 1; i < 4; i++) wall.lineTo(pts[i].x, pts[i].y)
-    wall.closePath()
+    traceLeafCell(wall, pts)
     const cx = (pts[0].x + pts[1].x + pts[2].x + pts[3].x) / 4
     const cy = (pts[0].y + pts[1].y + pts[2].y + pts[3].y) / 4
     const inradius = Math.min(

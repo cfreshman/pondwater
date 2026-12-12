@@ -24,9 +24,24 @@ const specimens = {
     'A hollow sphere of green cells rolls through the water. Daughter colonies grow inside.'],
   bacterium: ['Rod-shaped bacterium', 'Bacteria',
     'This single cell absorbs dissolved nutrients. Its short runs and sudden turns help it find food.'],
+  thread: ['Spiral water silk', 'Spirogyra',
+    'Each thread is a chain of cells. The green ribbons spiraling through them are chloroplasts.'],
+  branch: ['Branched green alga', 'Cladophora',
+    'Side branches grow from the joints between cells. The filaments can tangle into thick green mats.'],
+  sheet: ['Waterweed leaf', 'Elodea',
+    'The lines in this leaf fragment are cell walls. The little green bodies inside each cell capture light.'],
+  colonies: ['Green algal colony', 'Sphaerocystis',
+    'A clear layer of jelly holds these green cells together. Small groups form as the cells divide.'],
+  shell: ['Diatom shell', 'Bacillariophyceae',
+    'A diatom builds its shell from silica. The fine rows of pores can remain visible long after the cell dies.'],
 }
 
 function specimenKind(c) {
+  if (c.shape) {
+    if (c.shape.strands) return 'thread'
+    if (c.shape.shells) return c.shape.shells.length ? 'shell' : null
+    return c.kind
+  }
   if (!c.plan) return c.radius ? 'volvox' : 'bacterium'
   return c.plan.golden > 0.5 ? 'golden' : c.genes.form
 }
@@ -98,9 +113,79 @@ function pickSpecimen(ctx, scene, x, y, pixel, touch) {
   return closest
 }
 
+// A single patch can contain several independent strands, colonies or shells.
+// Keep their paths in plant coordinates, shared by every wrap and every pose.
+const plantPaths = new WeakMap()
+function plantSpecimens(plant) {
+  const g = plant.shape
+  if (plantPaths.has(g)) return plantPaths.get(g)
+  const parts = []
+  function place(hull, item) {
+    const placed = new Path2D()
+    const co = Math.cos(item.angle), si = Math.sin(item.angle)
+    placed.addPath(hull, { a: co, b: si, c: -si, d: co, e: item.x, f: item.y })
+    parts.push(placed)
+  }
+  if (g.strands) {
+    for (const strand of g.strands) place(strandOutline(strand), strand)
+  } else if (plant.kind === 'branch') {
+    parts.push(branchWalls(g.spans))
+  } else if (g.cells) {
+    const leaf = new Path2D()
+    for (const cell of g.cells) traceLeafCell(leaf, cell)
+    parts.push(leaf)
+  } else if (g.colonies) {
+    for (const c of g.colonies) {
+      const hull = new Path2D()
+      hull.ellipse(c.x, c.y, c.radius * 1.04, c.radius * c.aspect, c.angle, 0, TAU)
+      parts.push(hull)
+    }
+  } else {
+    for (const s of g.shells) place(diatomOutline(s.half, s.width), s)
+  }
+  plantPaths.set(g, parts)
+  return parts
+}
+
+function pickPlant(ctx, scene, x, y, pixel, touch) {
+  const pad = pixel * (touch ? 6 : 1)
+  ctx.lineWidth = 2 * pad
+  let best = null, bestDepth = Infinity, direct = false
+  for (const plant of scene.beds) {
+    bedImages(plant, scene.width, scene.height, x - pad, y - pad, x + pad, y + pad, (cx, cy, co, si) => {
+      const px = (x - cx) * co + (y - cy) * si
+      const py = (y - cy) * co - (x - cx) * si
+      const depth = Math.abs(plantHeight(plant, px, py))
+      for (const hull of plantSpecimens(plant)) {
+        const inside = ctx.isPointInPath(hull, px, py)
+        if (!inside && (direct || !ctx.isPointInStroke(hull, px, py))) continue
+        // At a crossing, prefer a direct hit, then the sharper plant.
+        if (inside === direct && depth > bestDepth) continue
+        best = { plant: plant.source || plant, hull, px, py }
+        bestDepth = depth
+        direct = inside
+      }
+    })
+  }
+  return best
+}
+
 function findSpecimen(scene, target) {
-  const group = target.plan ? scene.cells : target.radius ? scene.volvox : scene.microbes?.agents
-  return group?.find((c) => (c.source || c) === target && (c.value === undefined || c.value > 0.012))
+  const source = target.plant || target
+  const group = target.plant ? scene.beds
+    : target.plan ? scene.cells
+    : target.radius ? scene.volvox
+    : scene.microbes?.agents
+  return group?.find((c) => (c.source || c) === source && (c.value === undefined || c.value > 0.012))
+}
+
+// Start at the top. Once the card is readable, leave it there until the
+// specimen needs that space. A little slack prevents repeated swaps at a seam.
+function cardCorner(current, topClearance, bottomClearance) {
+  if (!current) return topClearance < 0 && bottomClearance > topClearance ? 'bottom' : 'top'
+  if (current === 'top' && topClearance < 0 && bottomClearance > topClearance + 8) return 'bottom'
+  if (current === 'bottom' && bottomClearance < 0 && topClearance > bottomClearance + 8) return 'top'
+  return current
 }
 
 class Inspection {
@@ -124,16 +209,17 @@ class Inspection {
     // move its entire body length between pointerdown and click.
     stage.addEventListener('pointerdown', (event) => {
       if (!event.isPrimary || event.button !== 0) return
-      this.press = { target: this.hit(event.clientX, event.clientY, event.pointerType === 'touch') }
+      this.press = { target: this.hit(event.clientX, event.clientY, event.pointerType === 'touch', true) }
     })
     stage.addEventListener('pointercancel', () => { this.press = null })
     stage.addEventListener('click', (event) => {
-      const target = this.press ? this.press.target : this.hit(event.clientX, event.clientY, false)
+      const target = this.press ? this.press.target : this.hit(event.clientX, event.clientY, false, true)
       this.press = null
       if (!this.scene) return
-      if (!target || this.selected === target) return this.close()
+      if (!target || this.selected === target || (target.plant && target.hull === this.selected?.hull))
+        return this.close()
       const c = findSpecimen(this.scene, target)
-      if (c) this.open(c)
+      if (c) this.open(c, target)
     })
   }
 
@@ -152,18 +238,20 @@ class Inspection {
     this.cardHeight = this.card.offsetHeight
   }
 
-  hit(clientX, clientY, touch) {
+  hit(clientX, clientY, touch, includePlants = false) {
     if (!this.scene) return null
     const { rect, view } = this
     const pixel = view.width / rect.width
-    const c = pickSpecimen(this.ctx, this.scene, view.left + (clientX - rect.left) * pixel,
-      view.top + (clientY - rect.top) * view.height / rect.height, pixel, touch)
-    return c?.source || c
+    const x = view.left + (clientX - rect.left) * pixel
+    const y = view.top + (clientY - rect.top) * view.height / rect.height
+    const c = pickSpecimen(this.ctx, this.scene, x, y, pixel, touch)
+    if (c) return c.source || c
+    return includePlants ? pickPlant(this.ctx, this.scene, x, y, pixel, touch) : null
   }
 
-  open(c) {
+  open(c, target = c.source || c) {
     const [common, taxon, description] = specimens[specimenKind(c)]
-    this.selected = c.source || c
+    this.selected = target
     document.getElementById('common-name').textContent = common
     document.getElementById('taxon').textContent = taxon
     document.getElementById('description').textContent = description
@@ -189,6 +277,7 @@ class Inspection {
   }
 
   present(scene, dark) {
+    const lightingChanged = dark !== this.dark
     this.scene = scene
     this.dark = dark
     if (this.pointer) {
@@ -198,13 +287,14 @@ class Inspection {
     if (!this.selected) return
     const c = findSpecimen(scene, this.selected)
     if (!c) return this.close()
+    if (this.selected.plant && !c.loose && this.side && !lightingChanged) return
     this.illuminate(c)
   }
 
   illuminate(c) {
     const { ctx, shade, view, scene } = this
     const pixel = view.width / this.rect.width
-    const { hull, thread } = specimenPaths(c, scene)
+    const { hull, thread } = this.selected.plant ? this.selected : specimenPaths(c, scene)
     const fringe = c.plan?.fringe ? 3.8 : 0
     ctx.save()
     ctx.clearRect(0, 0, shade.width, shade.height)
@@ -215,7 +305,7 @@ class Inspection {
     ctx.globalCompositeOperation = 'destination-out'
     ctx.fillStyle = ctx.strokeStyle = '#000'
     ctx.lineCap = ctx.lineJoin = 'round'
-    aroundEdges(c.x, c.y, specimenReach(c) + fringe + 9 * pixel, scene.width, scene.height, (x, y) => {
+    const draw = (x, y) => {
       ctx.save()
       ctx.translate(x, y)
       ctx.rotate(c.angle)
@@ -230,29 +320,53 @@ class Inspection {
         ctx.stroke(thread)
       }
       ctx.restore()
-    }, c.entry?.axis, view)
+    }
+    const margin = fringe + 9 * pixel
+    if (this.selected.plant) {
+      bedImages(c, scene.width, scene.height, view.left - margin, view.top - margin,
+        view.left + view.width + margin, view.top + view.height + margin, draw)
+    } else {
+      aroundEdges(c.x, c.y, specimenReach(c) + margin, scene.width, scene.height, draw, c.entry?.axis, view)
+    }
     ctx.restore()
     this.position(c)
   }
 
   position(c) {
-    if (this.side && this.card.matches(':hover')) return
     const { rect, view, cardWidth: w, cardHeight: h } = this
     const scale = rect.width / view.width
-    const x = (c.x - view.left) * scale, y = (c.y - view.top) * scale
-    const extent = c.plan
-      ? (c.stalk?.length || 0) + (c.plan.flag ? 1.75 : 0.55) * c.length
-      : c.radius || 4
-    const gap = extent * scale + 18
-    const right = rect.width - w - 12, bottom = rect.height - h - 48
-    const room = { right: right - x, left: x - 12 - w, below: bottom - y, above: y - 12 - h }
-    const order = rect.width > rect.height ? ['right', 'left', 'below', 'above'] : ['below', 'above', 'right', 'left']
-    if (!this.side || room[this.side] < gap - 8) {
-      this.side = order.find((s) => room[s] >= gap) || order.reduce((a, b) => room[a] > room[b] ? a : b)
+    const left = rect.width - w - 12, top = 12, bottom = rect.height - h - 48
+    let upper = Infinity, lower = Infinity
+    function avoid(x, y, radius) {
+      const px = (x - view.left) * scale, py = (y - view.top) * scale
+      const dx = Math.max(left - px, px - left - w)
+      upper = Math.min(upper, Math.max(dx, top - py, py - top - h) - radius)
+      lower = Math.min(lower, Math.max(dx, bottom - py, py - bottom - h) - radius)
     }
-    const left = this.side === 'left' ? x - w - gap : this.side === 'right' ? x + gap : x - w / 2
-    const top = this.side === 'above' ? y - h - gap : this.side === 'below' ? y + gap : y - h / 2
-    this.card.style.transform = 'translate(' + Math.round(rect.left + clamp(left, 12, right)) + 'px,' +
-      Math.round(rect.top + clamp(top, 12, bottom)) + 'px)'
+    if (this.selected.plant) {
+      // A long filament may cross both corners. Protect the section tapped.
+      const point = bedToWorld(c, this.selected.px, this.selected.py)
+      avoid(wrap(point.x, this.scene.width), wrap(point.y, this.scene.height), 14)
+    } else {
+      const { width, height } = this.scene
+      const reach = specimenReach(c)
+      aroundEdges(c.x, c.y, reach, width, height, (x, y) => {
+        if (!c.plan) return avoid(x, y, reach * scale + 8)
+        // Check the bent body itself. A long worm can be beside the card
+        // even when its enclosing circle covers most of the card.
+        const count = opticalNodeCount(c)
+        for (let i = 0; i < count; i++) {
+          const n = opticalNode(c, i)
+          avoid(x + n.x * c.cos - n.y * c.sin, y + n.x * c.sin + n.y * c.cos, n.r * scale + 8)
+        }
+        if (c.stalk)
+          avoid(x + offset(c.stalk.x - c.x, width), y + offset(c.stalk.y - c.y, height), 8)
+      }, c.entry?.axis, view)
+    }
+    const next = cardCorner(this.side, upper, lower)
+    if (next === this.side || (this.side && this.card.matches(':active'))) return
+    this.side = next
+    const y = next === 'top' ? top : bottom
+    this.card.style.transform = 'translate(' + (rect.left + left) + 'px,' + (rect.top + y) + 'px)'
   }
 }
