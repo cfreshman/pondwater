@@ -19,6 +19,21 @@ function randomStream(seed) {
   }
 }
 
+// The pipette can pick up clear water or a concentrated patch. Separate
+// loads also allow a green field with few swimmers or open water thick with plankton.
+function sampleConditions(seed) {
+  const r = randomStream(seed ^ 0x832cf1a7)
+  const position = 2 * r() - 1
+  const departure = position * Math.abs(position) ** 0.72
+  const load = 2 ** (departure * (position < 0 ? 2.95 : 1.56))
+  const variation = (spread) => 2 ** ((r() - r()) * spread)
+  const vegetation = clamp(1.12 * load * variation(1.22), 0.085, 3.15)
+  const plankton = clamp(1.08 * load * variation(1.08), 0.11, 2.85)
+  const sediment = clamp(load ** 0.75 * variation(1.48), 0.105, 2.85)
+  const bacteria = clamp(Math.sqrt(plankton * sediment) * variation(0.59), 0.16, 2.15)
+  return { vegetation, plankton, sediment, bacteria }
+}
+
 function poisson(mean, random) {
   let count = 0,
     product = Math.exp(mean)
@@ -378,6 +393,7 @@ class Pond {
     this.width = width
     this.height = height
     this.seed = seed
+    this.conditions = sampleConditions(seed)
     this.random = randomStream(seed)
     this.fluid = new Fluid(width, height)
     this.cells = []
@@ -388,11 +404,16 @@ class Pond {
     this.time = 0
     this.foodClock = 0
     const r = this.random
-    this.beds = sampleBeds(width, height, r)
-    for (let i = 0; i < Math.round(100 * sampleFraction); i++) this.growFood()
+    this.beds = sampleBeds(width, height, r, this.conditions)
+    const foodDensity = Math.min(
+      FOOD_LIMIT - 5,
+      Math.round(100 * Math.sqrt(this.conditions.sediment * this.conditions.plankton)),
+    )
+    for (let i = 0; i < Math.round(foodDensity * sampleFraction); i++) this.growFood()
     this.seedCommunity(sampleFraction)
     // Passive tracer specks make the otherwise transparent flow observable.
-    this.silt = Array.from({ length: Math.round(190 * sampleFraction) }, () => ({
+    const suspended = Math.round(190 * Math.min(2.2, this.conditions.sediment))
+    this.silt = Array.from({ length: Math.round(suspended * sampleFraction) }, () => ({
       x: r() * width,
       y: r() * height,
       r: 0.26 + r() ** 2 * 0.94,
@@ -405,11 +426,13 @@ class Pond {
     // A drop has room for a single water bear. Only an empty field waits for a visitor.
     if (options.tardigrade || r() < 1 / 3) this.addWaterBear(options.tardigrade ? 'center' : 'resident')
     else this.scheduleBearVisit()
-    this.nextSediment = 12 + r() * 45
+    this.nextSediment = (12 + r() * 45) / Math.sqrt(this.conditions.plankton)
+    this.volvox = seedVolvox(this)
   }
 
   seedCommunity(sampleFraction) {
     const r = this.random
+    const plankton = this.conditions.plankton
     const sites = [{ bed: null, habitat: 'water', weight: 4.5 * sampleFraction }]
     for (const bed of this.beds) {
       const habitat = bed.kind === 'floc' || bed.kind === 'diatoms' ? 'sediment' : 'plant'
@@ -426,15 +449,21 @@ class Pond {
       }))
     }
     this.sourceLineages = []
-    const sources = 4 + poisson(4.8 * Math.sqrt(sampleFraction), r)
+    const sources = 3 + poisson(6.1 * Math.sqrt(sampleFraction) * plankton ** 0.25, r)
     for (let lineage = 0; lineage < sources; lineage++) {
       const { bed, habitat } = weightedSample(sites, r)
       const { form } = weightedSample(pools[habitat], r)
       this.sourceLineages.push({ genes: founderGenes(r, form), lineage, bed, weight: 0.45 + 1.9 * r() ** 2 })
     }
 
-    const count = 3 + poisson((7 + 16 * r()) * sampleFraction, r)
-    const budget = this.width * this.height * 0.034
+    const count = Math.min(
+      54,
+      Math.max(
+        1,
+        Math.round(2 * Math.min(plankton, 1)) + poisson((8 + 16 * r()) * sampleFraction * plankton, r),
+      ),
+    )
+    const budget = this.populationBudget(0.034)
     let area = 0
     for (let i = 0; i < count; i++) {
       const { genes, lineage, bed } = weightedSample(this.sourceLineages, r)
@@ -451,6 +480,10 @@ class Pond {
       this.spawn(variant, point.x, point.y, 0, lineage, 16 + r() * 38, plan, bed)
       area += plan.area
     }
+  }
+
+  populationBudget(fraction = 0.046) {
+    return this.width * this.height * fraction * clamp(this.conditions.plankton ** 0.61, 0.37, 1.84)
   }
 
   scheduleBearVisit() {
@@ -642,7 +675,8 @@ class Pond {
   }
   receiveRestingStage() {
     const r = this.random
-    this.nextSediment = this.time + 10 - Math.log(Math.max(1e-8, 1 - r())) * 29
+    this.nextSediment =
+      this.time + (10 - Math.log(Math.max(1e-8, 1 - r())) * 29) / Math.sqrt(this.conditions.plankton)
     if (this.food.reduce((n, f) => n + Number(Boolean(f.resting)), 0) >= 5) return
     const donor = weightedSample(this.sourceLineages, r)
     const genes = inherit(donor.genes, r),
@@ -1323,9 +1357,10 @@ class Pond {
     }
     this.remnants = this.remnants.filter((c) => c.fade > 0)
     this.fluid.step(dt)
+    if (this.volvox) swimVolvox(this.volvox, this, dt)
     this.microbes?.step(this, dt)
     this.driftPlantMatter(dt)
-    this.foodClock += dt * (0.82 + 0.3 * Math.sin(this.time * 0.049))
+    this.foodClock += dt * (0.82 + 0.3 * Math.sin(this.time * 0.049)) * Math.sqrt(this.conditions.sediment)
     while (this.foodClock >= 1) {
       this.foodClock--
       this.growFood()
@@ -1338,10 +1373,11 @@ class Pond {
         f.y = wrap(f.y + v.y * dt + (this.random() - 0.5) * wiggle * Math.sqrt(dt), this.height)
       }
     for (const c of this.cells) this.move(c, dt)
+    if (this.volvox) settleVolvoxContact(this.volvox, this, dt)
     this.collide()
     this.grips = this.grips.filter((link) => this.grapple(link, dt))
     let area = this.cells.reduce((sum, c) => sum + c.area, 0)
-    const budget = this.width * this.height * 0.046
+    const budget = this.populationBudget()
     const n = this.cells.length
     for (let i = 0; i < n; i++) {
       const c = this.cells[i]
@@ -1386,6 +1422,10 @@ class Pond {
   resize(w, h) {
     const sx = w / this.width,
       sy = h / this.height
+    if (this.volvox) {
+      this.volvox.x *= sx
+      this.volvox.y *= sy
+    }
     for (const list of [
       this.cells,
       this.remnants,

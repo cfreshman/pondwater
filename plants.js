@@ -278,7 +278,7 @@ function plantHeight(bed, x, y) {
   return bed.z + x * bed.dzdx + y * bed.dzdy
 }
 
-function sampleBeds(width, height, r) {
+function sampleBeds(width, height, r, conditions) {
   const beds = [],
     short = Math.min(width, height),
     field = width * height
@@ -288,8 +288,13 @@ function sampleBeds(width, height, r) {
   }))
   const size = { thread: 362, branch: 166, sheet: 78, colonies: 77, diatoms: 69 }
   const fertility = 0.58 + plantScale(r, 2.0)
-  const budget = field * Math.min(0.32, 0.06 + fertility * (0.054 + 0.057 * r()))
-  const patches = 1 + poisson((1.9 + 2.2 * fertility) * Math.sqrt(Math.min(1.6, field / REFERENCE_AREA)), r)
+  const vegetation = conditions?.vegetation ?? 1,
+    sediment = conditions?.sediment ?? 1
+  const patchScale = Math.sqrt(vegetation)
+  const budget =
+    field * Math.min(0.54, Math.min(0.32, 0.06 + fertility * (0.054 + 0.057 * r())) * vegetation ** 0.85)
+  const patches =
+    1 + poisson((1.9 + 2.2 * fertility) * patchScale * Math.sqrt(Math.min(1.6, field / REFERENCE_AREA)), r)
   let occupied = 0
   for (let i = 0; i < patches; i++) {
     const x = r() * width,
@@ -299,7 +304,7 @@ function sampleBeds(width, height, r) {
       scale = plantScale(r, 1.2)
     const scatter = short * (0.065 + 0.31 * r()),
       alignment = 0.2 + 2.3 * r() ** 2
-    const count = poisson((2.0 + fertility * (1.05 + 1.7 * r())) * (0.78 + 0.8 * r()), r)
+    const count = poisson((2.0 + fertility * (1.05 + 1.7 * r())) * (0.78 + 0.8 * r()) * patchScale, r)
     for (let j = 0; j < count; j++) {
       const kind = r() < 0.76 ? resident : weightedSample(taxa, r).kind
       const maxLength = kind === 'thread' ? 2.5 * short : kind === 'branch' ? 1.55 * short : 0.82 * short
@@ -318,10 +323,13 @@ function sampleBeds(width, height, r) {
       beds.push(bed)
     }
   }
-  const deposits = poisson(1.1 + Math.sqrt(fertility) * 1.25, r)
+  const deposits = poisson((1.1 + Math.sqrt(fertility) * 1.25) * sediment, r)
   for (let i = 0; i < deposits; i++)
     beds.push(makePlant('floc', r() * width, r() * height, 51 * plantScale(r, 1.8), r() * TAU, false, r))
-  const detached = poisson(0.35 + Math.sqrt(fertility) * (0.35 + 0.9 * r()), r)
+  const detached = poisson(
+    (0.35 + Math.sqrt(fertility) * (0.35 + 0.9 * r())) * Math.sqrt(sediment * vegetation),
+    r,
+  )
   for (let i = 0; i < detached; i++) {
     const draw = r(),
       kind = draw < 0.51 ? 'fragment' : draw < 0.84 ? 'floc' : draw < 0.92 ? 'sheet' : 'branch'

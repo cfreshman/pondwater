@@ -5,7 +5,7 @@ const { resolve } = require('node:path')
 const { compileFunction } = require('node:vm')
 
 // Load the same buildless scripts used by the offline page.
-const source = ['mechanics', 'microbes', 'plants', 'water', 'frames', 'optics']
+const source = ['mechanics', 'microbes', 'plants', 'volvox', 'water', 'frames', 'optics']
   .map((name) => readFileSync(resolve(__dirname, '..', name + '.js'), 'utf8'))
   .join('\n')
 const {
@@ -40,9 +40,13 @@ const {
   opticalReach,
   MAX_NODES,
   streamCytoplasm,
+  seedVolvox,
+  swimVolvox,
+  settleVolvoxContact,
+  volvoxBasis,
 } = compileFunction(
   source +
-    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES,streamCytoplasm}',
+    ';return {Pond,Fluid,founderGenes,randomStream,updateHull,shapeCell,swim,anchor,attach,contact,edibleTrunk,mouthSide,forms,SPINE,SlideFrames,slideView,aroundEdges,sharesBoundary,sampleBeds,bedPoint,bedImages,plantDistance,plantHeight,wormSpineTangents,traceWormOutline,appendages,opticalNodeCount,opticalNode,opticalReach,MAX_NODES,streamCytoplasm,seedVolvox,swimVolvox,settleVolvoxContact,volvoxBasis}',
 )()
 
 function specimen(pond, form, heading, lineage) {
@@ -56,6 +60,70 @@ function specimen(pond, form, heading, lineage) {
   c.energy = 0.25 * c.reserve
   return c
 }
+
+test('Volvox is occasional, has hollow and brooding forms, and reproduces its geometry from a slide seed', () => {
+  const sample = { width: 1000, height: 560, shelter: () => 0.1 }
+  let count = 0,
+    hollow = 0,
+    mature = 0
+  for (let seed = 0; seed < 320; seed++) {
+    const c = seedVolvox({ ...sample, seed })
+    if (!c) continue
+    count++
+    if (c.daughters.length) mature++
+    else hollow++
+    for (const d of c.daughters) assert(Math.hypot(d.x, d.y, d.z) + d.radius < c.radius)
+    if (count === 1) assert.deepEqual(c.vertices, seedVolvox({ ...sample, seed }).vertices)
+  }
+  assert(count > 25 && count < 68)
+  assert(hollow > 0 && mature > 0)
+})
+
+test('a Volvox rolls rigidly, follows the water and displaces a swimmer touching its gel', () => {
+  const pond = new Pond(1000, 560, 26),
+    c = pond.volvox
+  assert(c)
+  const d = { ...c },
+    other = {
+      ...pond,
+      beds: [],
+      fluid: {
+        sample(x, y, v) {
+          v.x = 3
+          v.y = -2
+          return v
+        },
+        push() {},
+      },
+    }
+  pond.beds = []
+  const start = volvoxBasis(c, new Float64Array(9))
+  for (let i = 0; i < 45; i++) {
+    swimVolvox(c, pond, 1 / 30)
+    pond.fluid.u.fill(0)
+    pond.fluid.v.fill(0)
+    swimVolvox(d, other, 1 / 30)
+  }
+  assert(Math.abs(d.x - c.x - 4.5) < 1e-7 && Math.abs(d.y - c.y + 3) < 1e-7)
+  const end = volvoxBasis(c, new Float64Array(9))
+  assert(Math.hypot(end[3] - start[3], end[4] - start[4], end[5] - start[5]) > 0.3)
+  for (const i of [0, 3, 6]) assert(Math.abs(Math.hypot(end[i], end[i + 1], end[i + 2]) - 1) < 1e-9)
+  const cell = specimen(pond, 'ciliate', Math.PI / 2, 88)
+  cell.x = c.x + Math.sqrt(c.radius * c.radius - c.z * c.z)
+  cell.y = c.y
+  pond.cells = [cell]
+  const before = cell.x - c.x
+  settleVolvoxContact(c, pond, 1 / 30)
+  assert(cell.x - c.x > before)
+  const frames = new SlideFrames()
+  c.x = 999
+  frames.capture(pond)
+  c.x = 1
+  c.roll += 0.4
+  const view = frames.sample(pond, 0.5).volvox
+  assert.equal(view.x, 0)
+  assert(Math.abs(view.roll - (c.roll - 0.2)) < 1e-9 && view.vertices === c.vertices)
+})
 
 test('a bending worm has tangent-continuous skin all the way around its tapered ends', () => {
   const worm = specimen(new Pond(1000, 560, 18), 'worm', 0, 7)
@@ -108,6 +176,7 @@ test('drops sample distinct communities, with every common form sometimes absent
       dominant = new Set(),
       mixtures = new Set(),
       richness = new Set()
+    const density = []
     for (let seed = 0; seed < 180; seed++) {
       const p = new Pond(width, height, seed),
         counts = new Map()
@@ -121,7 +190,14 @@ test('drops sample distinct communities, with every common form sometimes absent
         counts.set(form, (counts.get(form) || 0) + 1)
         area += c.area
       }
-      assert(area > 0 && area <= width * height * 0.034)
+      assert(area > 0 && area <= p.populationBudget(0.034))
+      density.push({
+        count: p.cells.length,
+        cover:
+          p.beds.reduce((sum, b) => sum + (!b.loose && b.kind !== 'floc' ? b.shape.area : 0), 0) /
+          (width * height),
+        bacteria: p.microbes.agents.length,
+      })
       const total = [...counts.values()].reduce((sum, n) => sum + n, 0)
       for (const [form, n] of counts) {
         present.set(form, present.get(form) + 1)
@@ -133,6 +209,22 @@ test('drops sample distinct communities, with every common form sometimes absent
     for (const n of present.values()) assert(n > 10 && n < 165)
     assert.equal(dominant.size, forms.length)
     assert(mixtures.size > 40 && Math.min(...richness) <= 3 && Math.max(...richness) >= 6)
+    for (const key of ['count', 'cover', 'bacteria']) {
+      const ranked = density.map((d) => d[key]).sort((a, b) => a - b)
+      assert(
+        ranked[Math.floor(0.9 * ranked.length)] > 4 * ranked[Math.floor(0.1 * ranked.length)],
+        key + ' varies across drops',
+      )
+    }
+    assert(density.filter((d) => d.cover > 0.08 && d.cover < 0.34).length > density.length * 0.38)
+    const ordered = density.map((d) => d.count).sort((a, b) => a - b)
+    const fewer = ordered[Math.floor(0.32 * ordered.length)],
+      more = ordered[Math.floor(0.7 * ordered.length)]
+    assert(
+      density.some((d) => d.cover > 0.2 && d.count <= fewer) &&
+        density.some((d) => d.cover < 0.12 && d.count >= more),
+      'vegetation and swimmers can vary independently',
+    )
   }
 })
 
@@ -1009,7 +1101,10 @@ test('an extended arm receives cytoplasm in proportion to its cross-sectional ar
 
 test('free amoebae capture living prey with their deforming surface', () => {
   let engulfed = false
-  for (const [width, height, seed] of [[1000, 560, 2], [468, 766, 10]]) {
+  for (const [width, height, seed] of [
+    [1000, 560, 2],
+    [468, 766, 3],
+  ]) {
     const p = new Pond(width, height, seed),
       grapple = p.grapple.bind(p)
     assert(p.cells.some((c) => c.membrane))

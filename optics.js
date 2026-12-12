@@ -93,7 +93,7 @@ function settledDebris(focal, distant, pond) {
     rim: new Path2D(),
     fiber: new Path2D(),
   }))
-  const abundance = (0.65 + 1.0 * rng()) * area
+  const abundance = (0.65 + 1.0 * rng()) * area * (pond.conditions?.sediment ?? 1)
   const pockets = Math.round(24 * abundance),
     scattered = Math.round(330 * abundance)
   for (let i = 0; i < pockets + scattered; i++) {
@@ -834,9 +834,10 @@ function* substratePasses(ctx, pond, optics, view, keepOnGPU = false) {
     ctx.fillRect(0, 0, w, h)
   } else illumination(ctx, pond, randomStream(pond.seed ^ 0x21be3))
   ctx.globalCompositeOperation = 'multiply'
-  for (let i = 0; i < 345; i++)
+  const sediment = pond.conditions?.sediment ?? 1
+  for (let i = 0; i < Math.round(345 * (0.24 + 0.76 * sediment)); i++)
     dust(i % 4 ? distant : ctx, rng() * w, rng() * h, 0.46 + rng() ** 3 * 3.8, 0.032 + rng() ** 2 * 0.24)
-  for (let i = 0; i < 17; i++) {
+  for (let i = 0; i < Math.round(17 * sediment); i++) {
     const x = rng() * w,
       y = rng() * h
     floc(i % 4 === 0 ? distant : ctx, x, y, 3 + rng() ** 1.9 * 12, rng)
@@ -1576,6 +1577,7 @@ function drawSlide(ctx, pond, gpu, view, field) {
         (x, y) => drawLooseBed(ctx, b, x, y, ratio),
       )
   if (!gpu) drawSuspension2D(ctx, pond)
+  if (!gpu && pond.volvox) drawVolvox2D(ctx, pond.volvox, pond, view)
   if (!gpu)
     for (const c of pond.remnants) {
       ctx.save()

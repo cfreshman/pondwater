@@ -4,17 +4,20 @@
 // travels as a concentration on the fluid grid rather than as visible dots.
 class MicrobialWater {
   constructor(pond, sampleFraction = 1) {
-    this.capacity = Math.max(1, Math.round(640 * sampleFraction))
+    const density = pond.conditions?.bacteria ?? 1
+    const capacity = Math.min(780, Math.round(640 * density))
+    this.capacity = Math.max(1, Math.round(capacity * sampleFraction))
     this.agents = []
     this.clock = 0
     this.bind(pond)
     const r = pond.random
-    this.solute.fill(0.29)
+    this.solute.fill(0.29 * Math.sqrt(density))
     for (const b of pond.beds) {
       const supply = b.kind === 'floc' ? 32 : 12
       this.solute[this.tile(b.x, b.y)] += supply
     }
-    for (let i = 0; i < Math.round(242 * sampleFraction); i++) {
+    const population = Math.round(242 * density)
+    for (let i = 0; i < Math.round(population * sampleFraction); i++) {
       const b = pond.beds[Math.floor(r() * pond.beds.length)]
       const near = b && r() < 0.56
       const x = near ? b.x + (r() - r()) * 85 : r() * pond.width

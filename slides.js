@@ -1,5 +1,41 @@
 'use strict'
 
+// The prefix identifies the generation and settling rules. A slide address
+// records the original specimen field in simulation units.
+// A phone and a desktop therefore settle exactly the same pond for 120 ticks.
+function slideAddress({ seed, width, height }) {
+  return '#1-' + [seed, width, height].map((n) => n.toString(36)).join('-')
+}
+
+function readSlideAddress(hash) {
+  const parts = /^#1-([0-9a-z]{1,7})-([0-9a-z]{1,3})-([0-9a-z]{1,3})$/.exec(hash)
+  if (!parts) return null
+  const [seed, width, height] = parts.slice(1).map((s) => parseInt(s, 36))
+  const area = width * height
+  if (
+    seed > 0xffffffff ||
+    Math.min(width, height) < 32 ||
+    Math.max(width, height) > 8192 ||
+    area < REFERENCE_AREA * 0.60 ||
+    area > REFERENCE_AREA * 1.02
+  ) return null
+  return { seed, width, height }
+}
+
+function newSlideField(width, height, phone) {
+  const aspect = clamp(width / height, 1 / 48, 48)
+  const view = slideView(aspect, 1, phone)
+  return { left: 0, top: 0, width: Math.round(view.width), height: Math.round(view.height) }
+}
+
+function fitSlideField(field, width, height) {
+  const straight = Math.min(width / field.width, height / field.height)
+  const turned = Math.min(height / field.width, width / field.height)
+  const rotate = turned > straight + 1e-7
+  const scale = rotate ? turned : straight
+  return { width: field.width * scale, height: field.height * scale, rotate }
+}
+
 function releaseField(field) {
   if (!field) return
   if (field.close) field.close()
@@ -14,7 +50,7 @@ class SlideQueue {
     this.workerAvailable = typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined'
   }
 
-  configure(view, width, height, gpu, first, tardigrade) {
+  configure(view, width, height, gpu, first, tardigrade, requested = null) {
     for (const slide of this.slides) releaseField(slide.field)
     this.slides.length = 0
     this.view = view
@@ -23,6 +59,7 @@ class SlideQueue {
     this.gpu = gpu
     this.first = first
     this.tardigrade = tardigrade
+    this.requested = requested
     this.schedule()
   }
 
@@ -41,8 +78,10 @@ class SlideQueue {
     const capacity = this.first ? 3 : 2
     if (this.slides.length < capacity) {
       const direct = this.first && !this.slides.length
-      const seed = crypto.getRandomValues(new Uint32Array(1))[0]
-      const pond = new Pond(this.view.width, this.view.height, seed, { tardigrade: this.tardigrade })
+      const address = direct && this.requested
+      const source = address || this.view
+      const seed = address ? address.seed : crypto.getRandomValues(new Uint32Array(1))[0]
+      const pond = new Pond(source.width, source.height, seed, { tardigrade: this.tardigrade })
       this.slides.push({ id: ++this.sequence, pond, steps: Math.round(4 / stepTime), direct })
     }
     if (!this.rendering) {
@@ -86,10 +125,10 @@ class SlideQueue {
 
   startField(slide) {
     this.rendering = slide
-    const { seed, width, height, beds } = slide.pond
+    const { seed, width, height, beds, conditions } = slide.pond
     const work = {
       id: slide.id,
-      sample: { seed, width, height, beds: beds.filter((b) => !b.loose) },
+      sample: { seed, width, height, conditions, beds: beds.filter((b) => !b.loose) },
       view: this.view,
       width: this.width,
       height: this.height,

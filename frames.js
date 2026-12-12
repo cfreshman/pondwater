@@ -87,6 +87,14 @@ class SlideFrames {
     for (const b of pond.beds) if (b.loose) this.remember(b, false)
     for (const f of pond.food) this.remember(f, false)
     for (const f of pond.silt) this.remember(f, false)
+    if (pond.volvox) {
+      const c = pond.volvox
+      this.remember(c, false)
+      const old = this.history.get(c)
+      old.roll = c.roll
+      old.tilt = c.tilt
+      old.z = c.z
+    }
     if (pond.microbes) for (const b of pond.microbes.agents) this.remember(b, false)
   }
 
@@ -180,6 +188,19 @@ class SlideFrames {
     this.sampleGroup(pond.food, v.food, pond, a)
     v.microbes = pond.microbes ? this.bacteria : null
     if (v.microbes) this.sampleGroup(pond.microbes.agents, v.microbes.agents, pond, a)
+    v.volvox = pond.volvox
+    const old = pond.volvox && this.history.get(pond.volvox)
+    if (old && old.serial === this.serial) {
+      const c = pond.volvox,
+        out = old.view
+      out.x = frameCoordinate(old.x, c.x, pond.width, a)
+      out.y = frameCoordinate(old.y, c.y, pond.height, a)
+      out.z = old.z + (c.z - old.z) * a
+      out.angle = old.angle + turn(old.angle, c.angle) * a
+      out.roll = old.roll + (c.roll - old.roll) * a
+      out.tilt = old.tilt + (c.tilt - old.tilt) * a
+      v.volvox = out
+    }
     return v
   }
 }

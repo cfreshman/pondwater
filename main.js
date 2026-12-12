@@ -5,6 +5,7 @@ const waterCanvas = document.getElementById('water')
 const tissueCanvas = document.getElementById('tissue')
 const stage = document.querySelector('main')
 const slideField = document.getElementById('slide-field')
+const slideGlass = document.getElementById('slide-glass')
 const slideCover = document.getElementById('slide-cover')
 const ground = substrate.getContext('2d', { alpha: false })
 const water = waterCanvas.getContext('2d')
@@ -31,6 +32,10 @@ let lastTime = null,
   resizeTimer
 
 let slideChange = 'idle'
+let requestedSlide = readSlideAddress(location.hash)
+let addressPending = false
+let historyMethod = 'replaceState'
+let nativeField, screenBox
 
 function wipeSlide(leaving, finished) {
   const duration = leaving ? 240 : 310
@@ -72,11 +77,7 @@ function wipeSlide(leaving, finished) {
   requestAnimationFrame(advance)
 }
 
-document.querySelector('.new-slide').addEventListener('click', (event) => {
-  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-  event.preventDefault()
-  if (!view || slideChange !== 'idle') return
-  // Start moving on this tap. Preparing a pond never runs on the input path.
+function leaveSlide() {
   slideChange = 'leaving'
   wipeSlide(true, () =>
     requestAnimationFrame(() => {
@@ -84,6 +85,26 @@ document.querySelector('.new-slide').addEventListener('click', (event) => {
       presentSlide()
     }),
   )
+}
+
+const newSlideLink = document.querySelector('.new-slide')
+newSlideLink.href = location.pathname + location.search
+newSlideLink.addEventListener('click', (event) => {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  event.preventDefault()
+  if (!pond || slideChange !== 'idle') return
+  historyMethod = 'pushState'
+  leaveSlide()
+})
+
+// Back, Forward and opening a different fragment all use the normal slide
+// transition. Its URL is committed only when the corresponding pond is on screen.
+window.addEventListener('hashchange', () => {
+  requestedSlide = readSlideAddress(location.hash)
+  addressPending = true
+  historyMethod = 'replaceState'
+  configureSlides()
+  if (pond && slideChange === 'idle') leaveSlide()
 })
 
 function revealSlide() {
@@ -94,6 +115,7 @@ function revealSlide() {
     slideCover.style.transform = ''
     slideField.style.transform = ''
     slideChange = 'idle'
+    if (addressPending) leaveSlide()
   })
 }
 
@@ -115,23 +137,36 @@ function drawField() {
   drawSubstrate(ground, pond, tissue, view)
   paint()
 }
+function glassDimensions(field) {
+  const glass = fitSlideField(field, screenBox.width, screenBox.height)
+  const ratio = drawingRatio(glass.width, glass.height, screenBox.dpr)
+  glass.pixelsWide = Math.max(1, Math.round(glass.width * ratio))
+  glass.pixelsHigh = Math.max(1, Math.round(glass.height * ratio))
+  return glass
+}
+function sizeGlass(field) {
+  view = { left: 0, top: 0, width: field.width, height: field.height }
+  const glass = glassDimensions(view)
+  slideGlass.style.width = glass.width + 'px'
+  slideGlass.style.height = glass.height + 'px'
+  slideGlass.style.transform = glass.rotate ? 'rotate(90deg)' : ''
+  for (const canvas of [substrate, waterCanvas, tissueCanvas]) {
+    if (canvas.width !== glass.pixelsWide) canvas.width = glass.pixelsWide
+    if (canvas.height !== glass.pixelsHigh) canvas.height = glass.pixelsHigh
+  }
+  const sx = substrate.width / view.width,
+    sy = substrate.height / view.height
+  for (const ctx of [ground, water]) ctx.setTransform(sx, 0, 0, sy, -view.left * sx, -view.top * sy)
+}
 function fit() {
   const rect = stage.getBoundingClientRect(),
     dpr = window.devicePixelRatio || 1
   const key = [rect.width, rect.height, dpr].join(',')
   if (!rect.width || !rect.height || key === resizeKey) return
   resizeKey = key
-  view = slideView(rect.width, rect.height, phone)
-  const { width: w, height: h } = view
-  if (pond && Math.abs(pond.width - w) + Math.abs(pond.height - h) > 1e-6) pond.resize(w, h)
-  const ratio = drawingRatio(rect.width, rect.height, dpr)
-  for (const canvas of [substrate, waterCanvas, tissueCanvas]) {
-    canvas.width = Math.max(1, Math.round(rect.width * ratio))
-    canvas.height = Math.max(1, Math.round(rect.height * ratio))
-  }
-  const sx = substrate.width / view.width,
-    sy = substrate.height / view.height
-  for (const ctx of [ground, water]) ctx.setTransform(sx, 0, 0, sy, -view.left * sx, -view.top * sy)
+  screenBox = { width: rect.width, height: rect.height, dpr }
+  nativeField = newSlideField(rect.width, rect.height, phone)
+  sizeGlass(pond || requestedSlide || nativeField)
   if (pond) {
     poses = new SlideFrames()
     drawField()
@@ -143,8 +178,17 @@ function queueFit() {
   resizeTimer = setTimeout(fit, 70)
 }
 function configureSlides() {
-  if (view)
-    upcoming.configure(view, substrate.width, substrate.height, Boolean(tissue), !pond, forceWaterBear)
+  if (!nativeField) return
+  const glass = glassDimensions(nativeField)
+  upcoming.configure(
+    nativeField,
+    glass.pixelsWide,
+    glass.pixelsHigh,
+    Boolean(tissue),
+    !pond || addressPending,
+    forceWaterBear,
+    requestedSlide,
+  )
 }
 
 function presentSlide() {
@@ -152,6 +196,12 @@ function presentSlide() {
   const slide = upcoming.take()
   if (!slide) return
   pond = slide.pond
+  sizeGlass(pond)
+  const hash = slideAddress(pond)
+  if (location.hash !== hash) history[historyMethod](null, '', hash)
+  requestedSlide = null
+  addressPending = false
+  historyMethod = 'replaceState'
   poses = new SlideFrames()
   if (slide.field) {
     ground.save()
