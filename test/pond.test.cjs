@@ -638,55 +638,126 @@ test('a rare arrival and the guaranteed sighting use one water bear with four id
   assert.equal(example.nextBear, Infinity)
 })
 
-test('both front claws counter-rotate at their toes during stance and recovery', () => {
+test('the actual foreclaw hooks stay forward, outward and clear of the body through a turning stride', () => {
   const pond = new Pond(1000, 560, 42, { tardigrade: true })
   const bear = pond.cells.find((c) => c.plan.bear)
-  const angles = [],
-    origins = []
+  const stack = [],
+    hooks = []
+  let transform = [0, 0, 0],
+    path
+  function point(x, y) {
+    const [tx, ty, a] = transform
+    return [tx + x * Math.cos(a) - y * Math.sin(a), ty + x * Math.sin(a) + y * Math.cos(a)]
+  }
   const ctx = {
-    rotate(angle) {
-      angles.push(angle)
+    save() {
+      stack.push([...transform])
+    },
+    restore() {
+      transform = stack.pop()
+    },
+    rotate(a) {
+      transform[2] += a
     },
     translate(x, y) {
-      origins.push([x, y])
+      transform = [...point(x, y), transform[2]]
     },
-    save() {},
-    restore() {},
-    beginPath() {},
-    moveTo() {},
-    lineTo() {},
-    bezierCurveTo() {},
+    beginPath() {
+      path = {}
+    },
+    moveTo(x, y) {
+      path.root = point(x, y)
+    },
+    bezierCurveTo(_cx, _cy, _dx, _dy, x, y) {
+      path.tip = point(x, y)
+    },
+    lineTo(x, y) {
+      path.spur = point(x, y)
+    },
     quadraticCurveTo() {},
     fill() {},
-    stroke() {},
+    stroke() {
+      hooks.push(path)
+    },
   }
-  const delta = (a, b) => Math.atan2(Math.sin(b - a), Math.cos(b - a))
-  for (const steer of [-0.8, 0, 0.8]) {
-    bear.steer = steer
-    let previous
-    for (let step = 0; step <= 64; step++) {
-      bear.gait = (2 * Math.PI * step) / 64
-      shapeCell(bear, 0)
-      angles.length = origins.length = 0
-      appendages(ctx, bear, bear.x, bear.y, pond)
-      assert.equal(angles.length, 9)
-      const frame = bear.feet.map((foot, i) => {
-        const tip = bear.nodes[foot.tip],
-          shin = bear.nodes[tip.parent]
-        const lowerLeg = Math.atan2(tip.y - shin.y, tip.x - shin.x),
-          claw = angles[i + 1]
-        assert.deepEqual(origins[i + 1], [tip.x, tip.y])
-        assert(Math.abs(Math.sin(claw) - Math.sin(lowerLeg)) < 1e-9)
-        if (previous) {
-          const legTurn = delta(previous[i].lowerLeg, lowerLeg),
-            clawTurn = delta(previous[i].claw, claw)
-          assert(Math.abs(clawTurn - (i < 2 ? -legTurn : legTurn)) < 1e-9)
+  for (const steer of [-1, -0.5, 0, 0.5, 1])
+    for (const gripping of [false, true]) {
+      bear.steer = steer
+      bear.angle = 0
+      bear.grip = gripping ? { hunter: bear } : null
+      const excursion = []
+      for (let step = 0; step <= 64; step++) {
+        bear.gait = (2 * Math.PI * step) / 64
+        shapeCell(bear, 0)
+        hooks.length = 0
+        appendages(ctx, bear, 0, 0, pond)
+        assert.equal(hooks.length, 16)
+        assert.equal(stack.length, 0)
+        for (let i = 0; i < bear.feet.length; i++) {
+          const foot = bear.feet[i]
+          const tip = bear.nodes[foot.tip],
+            shin = bear.nodes[tip.parent]
+          for (let j = 0; j < 2; j++) {
+            const hook = hooks[2 * i + j]
+            assert(Math.hypot(hook.root[0] - tip.x, hook.root[1] - tip.y) < tip.r)
+            if (i >= 2) {
+              const a = Math.atan2(tip.y - shin.y, tip.x - shin.x)
+              const x = 0.89 * 0.039 * bear.length,
+                y = (j ? 1 : -1) * 2 * tip.r
+              assert(
+                Math.hypot(
+                  hook.tip[0] - tip.x - Math.cos(a) * x + Math.sin(a) * y,
+                  hook.tip[1] - tip.y - Math.sin(a) * x - Math.cos(a) * y,
+                ) < 1e-8,
+              )
+              continue
+            }
+            const hip = bear.nodes[shin.parent].parent,
+              front = bear.nodes[hip - 1],
+              back = bear.nodes[hip + 1]
+            const fx = front.x - back.x,
+              fy = front.y - back.y,
+              side = i ? 1 : -1
+            for (const [x, y] of [hook.tip, hook.spur]) {
+              assert((x - tip.x) * fx + (y - tip.y) * fy > 0, 'hook points towards the head')
+              assert(side * ((y - tip.y) * fx - (x - tip.x) * fy) > 0, 'hook points away from the body')
+              for (let k = 1; k < SPINE; k++) {
+                const a = bear.nodes[k - 1],
+                  b = bear.nodes[k],
+                  dx = b.x - a.x,
+                  dy = b.y - a.y
+                const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / (dx * dx + dy * dy)))
+                assert(
+                  Math.hypot(x - a.x - t * dx, y - a.y - t * dy) > a.r + t * (b.r - a.r),
+                  'hook remains outside the trunk',
+                )
+              }
+            }
+            if (i === 0 && j === 0) excursion.push(Math.atan2(hook.tip[1] - tip.y, hook.tip[0] - tip.x))
+          }
         }
-        return { lowerLeg, claw }
-      })
-      previous = frame
+      }
+      assert(
+        Math.max(...excursion) - Math.min(...excursion) > (gripping ? 0.04 : 0.12),
+        'forefoot still articulates',
+      )
+      for (let i = 1; i < excursion.length; i++)
+        assert(Math.abs(excursion[i] - excursion[i - 1]) < 0.1, 'smooth recovery')
     }
-  }
+})
+
+test('golden flagellates have a broader cell at the same tissue area as their green counterparts', () => {
+  const pond = new Pond(600, 700, 21),
+    genes = founderGenes(randomStream(72), 'flagellate')
+  const make = (light) => pond.spawn({ ...genes, light }, 200, 200, 0, 1, 31)
+  const gold = make(0.36),
+    middle = make(0.57),
+    green = make(0.8)
+  assert.equal(gold.plan.golden, 1)
+  assert.equal(green.plan.golden, 0)
+  assert(gold.breadth > middle.breadth && middle.breadth > green.breadth)
+  assert(gold.adultLength < middle.adultLength && middle.adultLength < green.adultLength)
+  assert(Math.abs(gold.area - green.area) < 1e-9)
 })
 
 test('the flagellum extends the visible body from its root to its wrapped tip', () => {

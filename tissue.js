@@ -40,7 +40,7 @@ uniform vec4 anatomy, life;
 uniform vec4 feedingSite;
 uniform vec4 cytoplasm[${CYTOPLASM_GRAINS}];
 uniform vec2 current;
-uniform float markings;
+uniform float markings, golden;
 const float CILIATE=0., DIATOM=1., DESMID=2., AMOEBA=3., WORM=4., BEAR=5., FLAGELLATE=6., BELL=7.;
 ${opticalNoise}
 ${pigmentGrain}
@@ -268,31 +268,51 @@ void main(){
     tau+=vec3(.27,.33,.25)*pyrenoid;
     textureStrength=.38;
   }else if(anatomy.w==FLAGELLATE){
-    // Chloroplasts fill most of the optical section, right up to the pellicle.
-    // The reservoir at the flagellar base and part of the nucleus transmit clear light.
-    float photo=smoothstep(.33,.82,anatomy.z);
-    float pitch=.48+.099*anatomy.y;
-    vec3 plastids=granularSection(uv+life.x,pitch,pixelWidth,materialLight);
     float layer=smoothstep(-.02,.16+.042*anatomy.y,-d)*(1.-filament);
-    float reservoir=organ(q,vec2(.83,.092*side),vec2(.108,.184));
-    float canal=exp(-32.*abs(q.y-side*(.05+.36*(.85-axial))))*smoothstep(.84,.96,axial);
-    float nucleus=organ(q,vec2(.40+.10*markings,-.087*side),vec2(.089,.137));
-    float clearing=clamp(.79*reservoir+.59*canal+.52*nucleus,0.,.92);
-    float bed=noise2((uv+life.x)*.62/pitch+2.1*slow);
-    float packing=(.18+.61*bed+.32*grain+.97*plastids.x)*(1.-.73*min(1.,plastids.y));
-    float mass=layer*(1.-clearing)*packing;
-    // In this shallow cell, the nearest plastids are resolved even at the flanks.
     depth=max(depth,layer*.78);
-    tau+=mix(vec3(.27,.37,.60),vec3(.42,.315,1.01),photo)*mass;
-    tau+=vec3(.40,.37,.28)*mass*smoothstep(.46,.92,plastids.x)*(.29+.74*fine);
-    // A few carotenoid grains sit on one side of the clear flagellar pocket.
+    float photo=smoothstep(.33,.82,anatomy.z);
+    if(golden<1.){
+      // The green euglenoid carries many plastids around its reservoir and nucleus.
+      float pitch=.48+.099*anatomy.y;
+      vec3 plastids=granularSection(uv+life.x,pitch,pixelWidth,materialLight);
+      float reservoir=organ(q,vec2(.83,.092*side),vec2(.108,.184));
+      float canal=exp(-32.*abs(q.y-side*(.05+.36*(.85-axial))))*smoothstep(.84,.96,axial);
+      float nucleus=organ(q,vec2(.40+.10*markings,-.087*side),vec2(.089,.137));
+      float clearing=clamp(.79*reservoir+.59*canal+.52*nucleus,0.,.92);
+      float bed=noise2((uv+life.x)*.62/pitch+2.1*slow);
+      float packing=(.18+.61*bed+.32*grain+.97*plastids.x)*(1.-.73*min(1.,plastids.y));
+      float mass=(1.-golden)*layer*(1.-clearing)*packing;
+      tau+=mix(vec3(.27,.37,.60),vec3(.42,.315,1.01),photo)*mass;
+      tau+=vec3(.40,.37,.28)*mass*smoothstep(.46,.92,plastids.x)*(.29+.74*fine);
+      vec2 lit=(uv+life.x)*.85/pitch;
+      float relief=noise2(lit+.27*materialLight)-noise2(lit-.27*materialLight);
+      granularRelief=(1.-golden)*layer*(1.-clearing)*(.195*plastids.z+.30*relief+.13*(dust-.5));
+    }
+    if(golden>0.){
+      // Project both faces of one folded, parietal ochre plastid through the cell.
+      float u=.5-local.x/anatomy.x+.023*(slow-.5), v=side*p.y+.027*(fine-.5);
+      vec2 cup=vec2((u-.47)/.475,v/.47+.11*sin(5.*u+3.*markings));
+      float r2=dot(cup,cup), z=sqrt(max(0.,1.-r2)), tilt=.36+.36*markings;
+      float opening=cup.y+.24-.12*sin(4.*u+2.*markings);
+      float nearFace=smoothstep(-.13,.12,opening+tilt*z), farFace=smoothstep(-.18,.16,opening-tilt*z);
+      float groove=u-(.39+.17*markings+.32*v+.036*sin(v*8.+markings));
+      float cleft=exp(-groove*groove/.0015)*smoothstep(-.13,.17,v);
+      float plate=(1.-smoothstep(.85,1.04,r2))*(.80*nearFace+.58*farFace)*(1.-(.20+.49*markings)*cleft);
+      // One longitudinal fold shows a thin lit lip beside a denser overlap.
+      float bend=v-(.062+.11*sin(4.5*u+.68*markings))+.021*(slow-.5);
+      float fold=smoothstep(.08,.28,u)*(1.-smoothstep(.69,.91,u));
+      float lip=exp(-bend*bend/.0019), ridge=exp(-(bend-.052)*(bend-.052)/.0027);
+      plate*=1.+fold*(.47*ridge-.55*lip);
+      float pocket=organ(vec2(u,v),vec2(.81,-.045),vec2(.081,.14));
+      plate*=1.-.54*pocket;
+      float mass=golden*layer*plate;
+      tau+=vec3(.35,.58,1.35)*mass*(.53+.53*slow+.40*fine+.12*dust);
+      granularRelief+=mass*(.052*(fine-.5)+.045*lip*fold);
+    }
     vec2 spot=q-vec2(.828,.225*side);
     float stigma=organ(vec2(spot.x+.25*spot.y,spot.y),vec2(0.),vec2(.027,.071));
-    tau+=vec3(.14,.74,.97)*photo*stigma*(.26+.65*markings)*smoothstep(.23,.70,fine);
-    vec2 lit=(uv+life.x)*.85/pitch;
-    float relief=noise2(lit+.27*materialLight)-noise2(lit-.27*materialLight);
-    granularRelief=layer*(1.-clearing)*(.195*plastids.z+.30*relief+.13*(dust-.5));
-    textureStrength=.19;
+    tau+=vec3(.14,.74,.97)*mix(photo,.42,golden)*stigma*(.26+.65*markings)*smoothstep(.23,.70,fine);
+    textureStrength=mix(.19,.075,golden);
   }else if(anatomy.w==CILIATE){
     float groove=(p.y-side*(.29-.73*(p.x-.17)))*anatomy.y;
     float oral=exp(-groove*groove*.52)*smoothstep(.08,.17,axial)*(1.-smoothstep(.39,.53,axial));
@@ -509,6 +529,7 @@ class Tissue extends SlideOptics {
       'current',
       'visibility',
       'markings',
+      'golden',
     ])
       this.u[name] = gl.getUniformLocation(program, name)
     const buffer = gl.createBuffer()
@@ -580,6 +601,7 @@ class Tissue extends SlideOptics {
         gl.uniform1f(u.visibility, c.fade ?? 1)
         gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, tissueTypes[c.genes.form])
         gl.uniform1f(u.markings, c.genes.markings)
+        if (c.plan.flag) gl.uniform1f(u.golden, c.plan.golden)
         if (c.membrane) {
           for (let i = 0; i < c.membrane.grains.length; i++) {
             const g = c.membrane.grains[i],

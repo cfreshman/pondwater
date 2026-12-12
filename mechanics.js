@@ -139,9 +139,14 @@ function bodyPlan(g) {
     glass = g.form === 'diatom',
     bell = g.form === 'bell',
     green = g.form === 'desmid'
+  // One flagellated swimming plan spans rounder golden cells and spindle-shaped green ones.
+  const tint = flag ? clamp((0.66 - g.light) / 0.18, 0, 1) : 0
+  const golden = tint * tint * (3 - 2 * tint)
+  const spindle = 0.3 + 0.2 * g.breadth
+  const flagBreadth = spindle + golden * (0.63 + 0.15 * g.breadth - spindle)
   const dimensions = {
     worm: [63 + 63 * g.size, 0.065 + 0.105 * g.breadth],
-    flagellate: [12 + 19 * g.size, 0.3 + 0.2 * g.breadth],
+    flagellate: [(12 + 19 * g.size) * Math.sqrt(spindle / flagBreadth), flagBreadth],
     ciliate: [30 + 52 * g.size, 0.31 + 0.23 * g.breadth],
     amoeba: [24 + 37 * g.size, 0.59 + 0.3 * g.breadth],
     diatom: [21 + 52 * g.size, 0.103 + 0.14 * g.breadth],
@@ -155,6 +160,7 @@ function bodyPlan(g) {
     worm,
     bear,
     flag,
+    golden,
     slipper,
     lobe,
     glass,
@@ -214,13 +220,29 @@ function placeBearFeet(c, dt) {
     const yawStep = 0.22 * c.steer * braced
     const stride = L * 0.068 * (1 - 0.32 * Math.abs(c.steer)) * braced
     const footX = rootX - L * 0.027 + clamp(stride - yawStep * rootY, -L * 0.072, L * 0.092) * sweep
-    const footY =
+    let footY =
       rootY + side * L * (0.104 - lift * 0.033) + clamp(yawStep * rootX, -L * 0.057, L * 0.057) * sweep
+    let kneeY = rootY + side * L * (0.067 - 0.025 * lift)
+    if (pair === 0) {
+      // The turning stride can fold a foreleg, but the toe has to reach
+      // outside the cuticle before its claws can contact the slide.
+      let outside = -Infinity
+      for (let j = 1; j < SPINE; j++) {
+        const a = c.nodes[j - 1], b = c.nodes[j], radius = Math.max(a.r, b.r)
+        const gap = Math.max(0, Math.min(a.x, b.x) - footX, footX - Math.max(a.x, b.x))
+        if (gap < radius) {
+          const flank = Math.max(side * a.y, side * b.y) + Math.sqrt(radius * radius - gap * gap)
+          outside = Math.max(outside, flank)
+        }
+      }
+      footY = side * Math.max(side * footY, outside + L * 0.021)
+      kneeY = rootY + 0.63 * (footY - rootY)
+    }
     place(c.nodes[first], rootX, rootY, L * 0.044, parent, dt)
     place(
       c.nodes[first + 1],
       rootX + (footX - rootX) * 0.47 + L * 0.018 * lift,
-      rootY + side * L * (0.067 - 0.025 * lift),
+      kneeY,
       L * 0.035,
       first,
       dt,
@@ -632,8 +654,9 @@ function shapeCell(c, dt) {
     R = c.width * 0.5
   const phase = c.gait,
     steer = c.steer
-  const head = R * (p.bear ? 0.28 : p.worm ? 0.18 : p.flag ? 0.41 : p.slipper ? 0.69 : p.bell ? 0.81 : 0.1)
-  const tail = R * (p.bear ? 0.54 : p.worm ? 0.055 : p.green ? 0.26 : p.slipper ? 0.36 : 0.1)
+  const headFactor = p.bear ? 0.28 : p.worm ? 0.18 : p.flag ? 0.41 : p.slipper ? 0.69 : p.bell ? 0.81 : 0.1
+  const tailFactor = p.bear ? 0.54 : p.worm ? 0.055 : p.green ? 0.26 : p.slipper ? 0.36 : 0.1
+  const head = R * (headFactor + 0.10 * p.golden), tail = R * (tailFactor + 0.31 * p.golden)
   let x = L * 0.5 - head,
     y = 0
   const step = (L - head - tail) / (SPINE - 1)

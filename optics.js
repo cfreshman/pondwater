@@ -876,17 +876,35 @@ function appendages(ctx, c, x, y, pond) {
     for (let i = 0; i < 8; i++) {
       const foot = c.feet[i],
         tip = c.nodes[foot.tip],
-        shin = c.nodes[tip.parent]
-      // The front pair flexes back against the sweep of the lower leg.
-      const along = tip.x - shin.x
-      const heading = Math.atan2(tip.y - shin.y, i < 2 ? -along : along),
-        len = c.length * 0.039
+        shin = c.nodes[tip.parent],
+        frontPair = i < 2
+      const len = c.length * 0.039
+      let heading = Math.atan2(tip.y - shin.y, tip.x - shin.x)
+      if (frontPair) {
+        const root = c.nodes[shin.parent], hip = root.parent
+        const front = c.nodes[hip - 1], back = c.nodes[hip + 1]
+        const fx = front.x - back.x, fy = front.y - back.y
+        const reach = ((tip.x - root.x) * fx + (tip.y - root.y) * fy) / Math.max(0.001, Math.hypot(fx, fy))
+        const splay = Math.PI / 4 - 0.20 * clamp((reach / c.length + 0.027) / 0.09, -1, 1)
+        heading = Math.atan2(fy, fx) + (i === 0 ? -splay : splay)
+      }
       ctx.save()
       ctx.translate(tip.x, tip.y)
       ctx.rotate(heading)
       for (const side of [-1, 1]) {
         const y0 = side * tip.r * 0.52,
-          y1 = side * tip.r * 0.76
+          y1 = side * tip.r * 0.76,
+          hookX = len * 0.89,
+          hookY = y1 + side * tip.r * 1.24
+        if (frontPair) {
+          // Aim each recurved hook from its own insertion. Its terminal point
+          // is offset from the shaft, so rotating the shaft alone folds it back.
+          const hookAngle = Math.atan2(hookY - y0, hookX)
+          ctx.save()
+          ctx.translate(0, y0)
+          ctx.rotate(side * 0.16 - hookAngle)
+          ctx.translate(0, -y0)
+        }
         ctx.beginPath()
         ctx.moveTo(0, y0 - tip.r * 0.22)
         ctx.bezierCurveTo(
@@ -894,8 +912,8 @@ function appendages(ctx, c, x, y, pond) {
           y1 - tip.r * 0.26,
           len * 1.06,
           y1 + side * tip.r * 0.27,
-          len * 0.89,
-          y1 + side * tip.r * 1.24,
+          hookX,
+          hookY,
         )
         ctx.quadraticCurveTo(len * 0.72, y1 + side * tip.r * 0.33, len * 0.34, y1)
         ctx.lineTo(len * 0.55, y1 + side * tip.r * 0.83)
@@ -905,6 +923,7 @@ function appendages(ctx, c, x, y, pond) {
         ctx.strokeStyle = 'rgba(62,51,30,.83)'
         ctx.lineWidth = 0.52
         ctx.stroke()
+        if (frontPair) ctx.restore()
       }
       ctx.restore()
     }
@@ -1026,6 +1045,13 @@ function flagellateSection(c) {
   film.width = 160
   film.height = Math.max(38, Math.round(160 * c.width / c.length))
   const ink = film.getContext('2d'), w = film.width, h = film.height
+  if (c.plan.golden < 1) paintEuglenoidSection(ink, c, w, h)
+  if (c.plan.golden > 0) paintGoldenSection(ink, c, w, h)
+  flagellateSections.set(owner, film)
+  return film
+}
+
+function paintEuglenoidSection(ink, c, w, h) {
   const rng = randomStream(c.pattern ^ 0x17ec834b)
   const green = clamp((c.genes.light - .33) / .49, 0, 1)
   const color = (warm, olive) => 'rgb(' + warm.map((v, i) => Math.round(v + green * (olive[i] - v))).join(',') + ')'
@@ -1070,8 +1096,56 @@ function flagellateSection(c) {
     ellipse(ink, w*(.17+.019*(rng()-.5)), h*(.5+.21*side+.068*(rng()-.5)), pitch*.20, pitch*.12, rng()*Math.PI)
     ink.fill()
   }
-  flagellateSections.set(owner, film)
-  return film
+}
+
+function paintGoldenSection(ink, c, w, h) {
+  const k = c.plan.golden,
+    mark = c.genes.markings,
+    side = mark < 0.5 ? -1 : 1
+  const film = k === 1 ? ink.createImageData(w, h) : ink.getImageData(0, 0, w, h)
+  const rng = randomStream(c.pattern ^ 0xa51c236e)
+  const phase = rng() * TAU,
+    tilt = 0.36 + 0.36 * mark
+  const edge = (a, b, value) => {
+    const t = clamp((value - a) / (b - a), 0, 1)
+    return t * t * (3 - 2 * t)
+  }
+  for (let x = 0; x < w; x++) {
+    const u = 0.5 - ((x + 0.5) / w - 0.5) * 1.02
+    for (let y = 0; y < h; y++) {
+      const v = side * (0.5 - (y + 0.5) / h) * 1.06
+      const mottling = Math.sin(16 * u + phase) * Math.cos(12 * v + 4 * u)
+      const cx = (u - 0.47) / 0.475,
+        cy = v / 0.47 + 0.11 * Math.sin(5 * u + 3 * mark) + 0.018 * mottling
+      const r2 = cx * cx + cy * cy,
+        z = Math.sqrt(Math.max(0, 1 - r2))
+      const opening = cy + 0.24 - 0.12 * Math.sin(4 * u + 2 * mark)
+      const faces = 0.8 * edge(-0.13, 0.12, opening + tilt * z) + 0.58 * edge(-0.18, 0.16, opening - tilt * z)
+      const groove = u - (0.39 + 0.17 * mark + 0.32 * v + 0.036 * Math.sin(v * 8 + mark))
+      const cleft = Math.exp((-groove * groove) / 0.0015) * edge(-0.13, 0.17, v)
+      const bend = v - (0.062 + 0.11 * Math.sin(4.5 * u + 0.68 * mark)) + 0.009 * mottling
+      const fold = edge(0.08, 0.28, u) * (1 - edge(0.69, 0.91, u))
+      const lip = Math.exp((-bend * bend) / 0.0019),
+        ridge = Math.exp(-((bend - 0.052) ** 2) / 0.0027)
+      const pocket = 1 - edge(0.56, 1.1, ((u - 0.81) / 0.081) ** 2 + ((v + 0.045) / 0.14) ** 2)
+      const mass =
+        (1 - edge(0.85, 1.04, r2)) *
+        faces *
+        (1 - (0.2 + 0.49 * mark) * cleft) *
+        (1 + fold * (0.47 * ridge - 0.55 * lip)) *
+        (1 - 0.54 * pocket)
+      const density = mass * (1.02 + 0.16 * mottling + 0.12 * (rng() - 0.5))
+      const stigma =
+        (1 - edge(0.56, 1.1, ((u - 0.828) / 0.027) ** 2 + ((v - 0.225) / 0.071) ** 2)) * (0.1 + 0.14 * mark)
+      const i = (y * w + x) * 4,
+        data = film.data
+      data[i] = (1 - k) * data[i] + k * 255 * Math.exp(-0.35 * density - 0.14 * stigma)
+      data[i + 1] = (1 - k) * data[i + 1] + k * 255 * Math.exp(-0.58 * density - 0.74 * stigma)
+      data[i + 2] = (1 - k) * data[i + 2] + k * 255 * Math.exp(-1.35 * density - 0.97 * stigma)
+      data[i + 3] = 255
+    }
+  }
+  ink.putImageData(film, 0, 0)
 }
 
 // Paint recognisable anatomy on the solved spine when WebGL is unavailable.
