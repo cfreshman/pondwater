@@ -201,6 +201,10 @@ function settleVolvoxContact(c, pond, dt) {
   const section = Math.sqrt(c.radius * c.radius - c.z * c.z)
   for (const cell of pond.cells) {
     if (cell.health <= 0 || !sharesBoundary(cell, c, pond)) continue
+    if (cell.stalk) {
+      brushBell(cell, c, pond, section)
+      continue
+    }
     const dx = offset(cell.x - c.x, pond.width),
       dy = offset(cell.y - c.y, pond.height)
     if (dx * dx + dy * dy > (section + cell.bound) ** 2) continue
@@ -226,7 +230,7 @@ function settleVolvoxContact(c, pond, dt) {
     }
     if (!overlap) continue
     const shift = Math.min(c.radius * 0.08, overlap * (1 - Math.exp(-12 * dt)))
-    const share = cell.stalk || cell.grip ? 0 : c.radius / (c.radius + cell.length * 0.55)
+    const share = cell.grip ? 0 : c.radius / (c.radius + cell.length * 0.55)
     placeCell(cell, cell.x + nx * shift * share, cell.y + ny * shift * share, pond)
     c.x = wrap(c.x - nx * shift * (1 - share), pond.width)
     c.y = wrap(c.y - ny * shift * (1 - share), pond.height)

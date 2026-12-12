@@ -285,6 +285,106 @@ test('neighboring bells can share a filament, and later hatchlings sample local 
   assert(arrivals.get(sorted.at(-1).lineage) > 2 * arrivals.get(sorted[0].lineage))
 })
 
+function extendedBell(pond, x = 400) {
+  const bell = specimen(pond, 'bell', 0, 903)
+  bell.x = x
+  bell.y = 250
+  const base = bell.nodes[SPINE - 1]
+  Object.assign(bell.stalk, { x: x + base.wx - bell.stalk.length, y: bell.y, restAngle: 0 })
+  return bell
+}
+
+test('a tardigrade can walk across a bell without displacing, targeting or gripping it', () => {
+  const p = new Pond(1000, 560, 90)
+  const bell = extendedBell(p)
+  const bear = specimen(p, 'tardigrade', 0, 904)
+  p.food = []
+  const pose = (c) => [c.x, c.y, c.angle]
+  for (const pair of [[bell, bear], [bear, bell]]) {
+    p.cells = pair
+    bell.stalk.contract = 0
+    const before = pair.map(pose)
+    p.sense(bear)
+    assert.notEqual(bear.target, bell)
+    assert.equal(p.appetite(bear, bell), 0)
+    p.collide()
+    assert.equal(bell.stalk.contract, 1)
+    assert.deepEqual(pair.map(pose), before)
+    assert.equal(p.grips.length, 0)
+  }
+})
+
+test('a bell stays coiled while its extended crown is covered and reopens once clear', () => {
+  const p = new Pond(1000, 560, 19)
+  const bell = extendedBell(p)
+  const visitor = specimen(p, 'flagellate', 0, 905)
+  p.cells = [visitor, bell]
+  const start = bell.x, anchor = bell.stalk.x
+  visitor.x = start + bell.nodes[0].wx
+  for (let i = 0; i < 150; i++) {
+    const previous = bell.x
+    p.holdBell(bell, 1 / 30)
+    p.collide()
+    assert.equal(bell.stalk.contract, 1)
+    assert(bell.x <= previous + 1e-8)
+    assert.equal(bell.stalk.x, anchor)
+  }
+  assert(visitor.x - bell.x > visitor.bound + bell.bound, 'crown has cleared the visitor')
+  assert(Math.abs(start - bell.x - 0.79 * bell.stalk.length) < 1e-6)
+  visitor.y += 120
+  for (let i = 0; i < 160; i++) {
+    const previous = bell.x
+    p.holdBell(bell, 1 / 30)
+    p.collide()
+    assert(bell.x >= previous - 1e-8)
+  }
+  assert.equal(bell.stalk.contract, 0)
+  assert(Math.abs(start - bell.x) < 0.01)
+  assert(p.fluid.u.some((v) => v !== 0), 'the feeding current resumes')
+})
+
+test('bells react to the stalk being brushed, respect slide edges and ignore other bells', () => {
+  const p = new Pond(1000, 560, 3)
+  const bell = extendedBell(p, 65)
+  const neighbor = extendedBell(p, 65)
+  const swimmer = specimen(p, 'flagellate', 0, 906)
+  p.cells = [bell, neighbor]
+  p.collide()
+  assert.equal(bell.stalk.contract, 0)
+  assert.equal(neighbor.stalk.contract, 0)
+  p.cells = [bell, swimmer]
+  swimmer.x = bell.stalk.x
+  assert(bell.x - swimmer.x > bell.bound + swimmer.bound)
+  p.collide()
+  assert.equal(bell.stalk.contract, 1)
+  const wrapped = extendedBell(p, p.width - 2)
+  swimmer.x = 1
+  p.cells = [wrapped, swimmer]
+  swimmer.entry = { axis: 'x' }
+  p.collide()
+  assert.equal(wrapped.stalk.contract, 0)
+  swimmer.entry = null
+  p.collide()
+  assert.equal(wrapped.stalk.contract, 1)
+})
+
+test('Volvox can brush a bell without bouncing off its tether', () => {
+  const p = new Pond(1000, 560, 26)
+  const bell = extendedBell(p)
+  p.cells = [bell]
+  const colony = p.volvox[0]
+  colony.x = bell.x + colony.radius
+  colony.y = bell.y
+  colony.z = colony.radius + 1
+  settleVolvoxContact(colony, p, 1 / 30)
+  assert.equal(bell.stalk.contract, 0)
+  colony.z = 0
+  const before = [colony.x, colony.y, colony.angle]
+  settleVolvoxContact(colony, p, 1 / 30)
+  assert.equal(bell.stalk.contract, 1)
+  assert.deepEqual([colony.x, colony.y, colony.angle], before)
+})
+
 test('nose-to-nose contact is solid but cannot be a feeding site', () => {
   const p = new Pond(1000, 560, 4)
   const a = specimen(p, 'worm', 0, 901),

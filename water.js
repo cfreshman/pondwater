@@ -311,6 +311,45 @@ function sharesBoundary(a, b, pond) {
   return true
 }
 
+// A stalked bell senses traffic above it without exchanging collision forces.
+// Test the coiled stalk and the space the bell needs to extend back into.
+function brushBell(bell, passer, pond, radius = 0) {
+  const stalk = bell.stalk
+  if (stalk.contract === 1) return
+  const dx = offset(passer.x - bell.x, pond.width),
+    dy = offset(passer.y - bell.y, pond.height)
+  const reach = bell.bound + stalk.length + (passer.bound ?? radius)
+  if (dx * dx + dy * dy > reach * reach) return
+
+  const base = bell.nodes[SPINE - 1]
+  const sx = offset(bell.x + base.wx - stalk.x, pond.width),
+    sy = offset(bell.y + base.wy - stalk.y, pond.height)
+  const span = Math.max(0.001, Math.hypot(sx, sy))
+  const ux = sx / span,
+    uy = sy / span,
+    extension = Math.max(0, stalk.length - span)
+  function touches(x, y, r) {
+    // The narrow shaft runs from the anchor to the base of the bell.
+    const bx = x - base.wx,
+      by = y - base.wy
+    const t = clamp(bx * ux + by * uy, -span, 0)
+    if ((bx - t * ux) ** 2 + (by - t * uy) ** 2 <= (r + 0.6) ** 2) return true
+    // Sweep the current profile along the missing length of stalk. Otherwise
+    // the crown repeatedly reopens into a foot that hasn't moved away yet.
+    for (const n of bell.nodes) {
+      const px = x - n.wx,
+        py = y - n.wy
+      const d = clamp(px * ux + py * uy, 0, extension)
+      if ((px - d * ux) ** 2 + (py - d * uy) ** 2 <= (r + n.r) ** 2) return true
+    }
+    return false
+  }
+  const covered = radius > 0
+    ? touches(dx, dy, radius)
+    : passer.nodes.some((n) => touches(dx + n.wx, dy + n.wy, n.r))
+  if (covered) stalk.contract = 1
+}
+
 // Constraint mobility includes rotation about each animal's centre. Each
 // attachment stays on its original section of tissue as the body deforms.
 function correct(a, b, nx, ny, ax, ay, bx, by, distance, pond) {
@@ -727,6 +766,7 @@ class Pond {
         vy = (ey + back.y) * 0.23
       let spin = (((ey - back.y) * co - (ex - back.x) * si) / (2 * half)) * 0.42
       for (const c of this.cells) {
+        if (c.stalk) continue
         if (c.entry && !sharesBoundary(c, b, this)) continue
         const dx = offset(c.x - b.x, this.width),
           dy = offset(c.y - b.y, this.height)
@@ -789,7 +829,7 @@ class Pond {
   }
 
   appetite(a, b) {
-    if (a.ruptured) return 0
+    if (a.ruptured || a.stalk || b.stalk) return 0
     if (a.genes.jaw < 0.08 || a.energy >= a.reserve * 1.02) return 0
     const hunger = clamp(1.18 - a.energy / a.reserve, 0, 1.1)
     const kin = a.lineage === b.lineage ? 0.14 : 1
@@ -1188,23 +1228,19 @@ class Pond {
     for (let i = 0; i < this.cells.length; i++) {
       const a = this.cells[i]
       for (let j = i + 1; j < this.cells.length; j++) {
-        const b = this.cells[j],
-          dx = offset(b.x - a.x, this.width),
-          dy = offset(b.y - a.y, this.height)
-        if (
-          a.health <= 0 ||
-          b.health <= 0 ||
-          ((a.entry || b.entry) && !sharesBoundary(a, b, this)) ||
-          dx * dx + dy * dy > (a.bound + b.bound + Math.max(captureReach(a), captureReach(b))) ** 2
-        )
+        const b = this.cells[j]
+        if (a.health <= 0 || b.health <= 0 || !sharesBoundary(a, b, this)) continue
+        if (a.stalk || b.stalk) {
+          if (!b.stalk) brushBell(a, b, this)
+          else if (!a.stalk) brushBell(b, a, this)
           continue
+        }
+        const dx = offset(b.x - a.x, this.width),
+          dy = offset(b.y - a.y, this.height)
+        if (dx * dx + dy * dy > (a.bound + b.bound + Math.max(captureReach(a), captureReach(b))) ** 2) continue
         const hits = contact(a, b, dx, dy)
         if (!hits) continue
         const h = hits.separation
-        if (h && h.depth > 0.35) {
-          if (a.stalk) a.stalk.contract = 1
-          if (b.stalk) b.stalk.contract = 1
-        }
         const ha = hits.mealA,
           hb = hits.mealB
         if (ha) this.bite(a, b, ha.i, ha.j, ha.s, ha.t, ha.nx, ha.ny)
