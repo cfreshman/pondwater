@@ -234,6 +234,9 @@ class Inspection {
     const ratio = Math.min(1.5, drawingRatio(this.rect.width, this.rect.height, window.devicePixelRatio))
     this.shade.width = Math.round(this.rect.width * ratio)
     this.shade.height = Math.round(this.rect.height * ratio)
+    this.cardTop = document.getElementById('review-badge').getBoundingClientRect().bottom - this.rect.top + 12
+    this.cardBottom = this.rect.height - 48
+    this.card.style.maxHeight = Math.max(0, this.cardBottom - this.cardTop) + 'px'
     this.cardWidth = this.card.offsetWidth
     this.cardHeight = this.card.offsetHeight
   }
@@ -335,7 +338,7 @@ class Inspection {
   position(c) {
     const { rect, view, cardWidth: w, cardHeight: h } = this
     const scale = rect.width / view.width
-    const left = rect.width - w - 12, top = 12, bottom = rect.height - h - 48
+    const left = rect.width - w - 12, top = this.cardTop, bottom = this.cardBottom - h
     let upper = Infinity, lower = Infinity
     function avoid(x, y, radius) {
       const px = (x - view.left) * scale, py = (y - view.top) * scale
