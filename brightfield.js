@@ -336,11 +336,21 @@ class BrightfieldPlate {
     gl.activeTexture(gl.TEXTURE0)
     if (!darkfield)
       gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight)
-    ctx.save()
-    ctx.setTransform(1, 0, 0, 1, 0, 0)
-    ctx.globalCompositeOperation = 'copy'
-    ctx.drawImage(gl.canvas, 0, 0)
-    ctx.restore()
+    // The live WebGL surface is cleared for the animals immediately after
+    // this pass. Finish the snapshot now: a deferred cross-canvas copy can
+    // pick up the cleared frame on WebKit. Worker slides transfer a bitmap
+    // above and the animation loop never reads back from the GPU.
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight
+    const image = ctx.createImageData(w, h)
+    const bytes = new Uint8Array(image.data.buffer)
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, bytes)
+    const stride = w * 4, row = new Uint8Array(stride)
+    for (let a = 0, b = (h - 1) * stride; a < b; a += stride, b -= stride) {
+      row.set(bytes.subarray(a, a + stride))
+      bytes.copyWithin(a, b, b + stride)
+      bytes.set(row, b)
+    }
+    ctx.putImageData(image, 0, 0)
   }
 }
 

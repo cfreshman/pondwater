@@ -49,6 +49,9 @@ class SlideFrames {
     record.angle = item.angle
     if (!cell) return
     record.gait = item.gait
+    record.age = item.age
+    record.growth = item.growth
+    record.splitIn = item.splitIn
     record.length = item.length
     record.width = item.width
     record.bound = item.bound
@@ -102,7 +105,9 @@ class SlideFrames {
     for (let i = 0; i < input.length; i++) {
       const item = input[i],
         old = this.history.get(item)
-      if (!old || old.serial !== this.serial) {
+      // A division replaces the old outline with two halves. Interpolating
+      // the whole parent into one half would briefly double the other one.
+      if (!old || old.serial !== this.serial || (cell && item.growth && old.growth !== item.growth)) {
         output[i] = item
         continue
       }
@@ -119,6 +124,8 @@ class SlideFrames {
       view.cos = Math.cos(view.angle)
       view.sin = Math.sin(view.angle)
       view.gait = old.gait + (item.gait - old.gait) * a
+      view.age = old.age + (item.age - old.age) * a
+      view.splitIn = old.splitIn + (item.splitIn - old.splitIn) * a
       view.length = old.length + (item.length - old.length) * a
       view.width = old.width + (item.width - old.width) * a
       view.bound = Math.max(old.bound, item.bound)

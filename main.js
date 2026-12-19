@@ -162,10 +162,10 @@ function paint(scene = pond) {
   if (slideChange !== 'leaving' && slideChange !== 'covered') inspection.present(scene, darkfield)
 }
 
-function drawField(field) {
+function drawField(field, opposite) {
   brightPlateReady = darkPlateReady = false
   exposeField(field)
-  upcoming.prepareAlternate(pond)
+  upcoming.prepareAlternate(pond, opposite)
   paint()
 }
 function fit() {
@@ -207,7 +207,7 @@ function presentSlide() {
   if (!slide) return
   pond = slide.pond
   poses = new SlideFrames()
-  drawField(slide.field)
+  drawField(slide.field, slide.opposite)
   revealSlide()
   resume()
 }

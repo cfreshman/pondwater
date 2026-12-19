@@ -101,6 +101,14 @@ function updateHull(c) {
     const n = c.nodes[i]
     n.wx = n.x * c.cos - n.y * c.sin
     n.wy = n.x * c.sin + n.y * c.cos
+    if (i) {
+      // The entire tapered segment fits inside the bounds of its two ends.
+      const base = c.nodes[n.parent]
+      n.left = Math.min(base.wx - base.r, n.wx - n.r)
+      n.right = Math.max(base.wx + base.r, n.wx + n.r)
+      n.top = Math.min(base.wy - base.r, n.wy - n.r)
+      n.bottom = Math.max(base.wy + base.r, n.wy + n.r)
+    }
     c.bound = Math.max(c.bound, Math.hypot(n.x, n.y) + n.r)
   }
 }
@@ -217,15 +225,20 @@ function contact(a, b, dx, dy, resealing = false) {
   const tryA =
     !a.ruptured && (!a.grip || (resealing && a.grip.prey === b)) && !a.cooldown && a.genes.jaw > 0.08
   const tryB = !b.ruptured && !b.grip && !b.cooldown && b.genes.jaw > 0.08
+  const padding = Math.max(tryA ? reachA : 0, tryB ? reachB : 0)
   for (let i = 1; i < a.nodeCount; i++) {
-    const end = a.nodes[i],
-      start = a.nodes[end.parent],
+    const end = a.nodes[i]
+    const left = end.left - dx - padding, right = end.right - dx + padding
+    const top = end.top - dy - padding, bottom = end.bottom - dy + padding
+    if (left > b.bound || right < -b.bound || top > b.bound || bottom < -b.bound) continue
+    const start = a.nodes[end.parent],
       ux = end.wx - start.wx,
       uy = end.wy - start.wy
     const au = ux * ux + uy * uy
     for (let j = 1; j < b.nodeCount; j++) {
-      const tip = b.nodes[j],
-        root = b.nodes[tip.parent]
+      const tip = b.nodes[j]
+      if (tip.right < left || tip.left > right || tip.top > bottom || tip.bottom < top) continue
+      const root = b.nodes[tip.parent]
       const vx = tip.wx - root.wx,
         vy = tip.wy - root.wy
       const rx = start.wx - dx - root.wx,
@@ -251,7 +264,7 @@ function contact(a, b, dx, dy, resealing = false) {
         rb = root.r + (tip.r - root.r) * t
       const rr = ra + rb,
         d2 = x * x + y * y
-      if (d2 >= (rr + Math.max(tryA ? reachA : 0, tryB ? reachB : 0)) ** 2) continue
+      if (d2 >= (rr + padding) ** 2) continue
       const dist = Math.sqrt(d2),
         depth = rr - dist
       const nx = dist > 1e-5 ? x / dist : Math.cos(a.angle),
@@ -392,6 +405,8 @@ function anchor(c, site) {
   return { x: x * c.cos - y * c.sin, y: x * c.sin + y * c.cos }
 }
 
+const closedCrown = 0.42
+
 function touchesFood(c, f, pond) {
   if (c.entry && !sharesBoundary(c, f, pond)) return false
   const dx = offset(f.x - c.x, pond.width),
@@ -438,6 +453,7 @@ class Pond {
     this.cells = []
     this.food = []
     this.grips = []
+    this.feedingColumns = []
     this.remnants = []
     this.beds = []
     this.time = 0
@@ -612,6 +628,11 @@ class Pond {
       reverse: 0,
       stamina: 1,
       splitIn: 0,
+      growth: null,
+      relaxing: false,
+      glide: null,
+      ruptured: false,
+      gulp: null,
       flash: 0,
       cover: 0.1,
       crowding: 0,
@@ -672,7 +693,7 @@ class Pond {
     stalk.contract = Math.max(0, stalk.contract - dt * 0.32)
     updateHull(c)
     // Cilia pull fluid into the crown and discharge it to either side.
-    if (stalk.contract > 0.42) return
+    if (stalk.contract > closedCrown) return
     const head = c.nodes[0],
       x = c.x + head.wx,
       y = c.y + head.wy,
@@ -684,10 +705,80 @@ class Pond {
       this.fluid.push(x + nx * 12, y + ny * 12, (c.cos * 0.5 + nx) * pump, (c.sin * 0.5 + ny) * pump)
     }
   }
+  // Index only the columns that a feeding current can reach, including across
+  // the slide boundary. Dense drops contain hundreds of potential tracers.
+  prepareFeedingCurrents() {
+    const { nx, dx } = this.fluid
+    if (this.feedingColumns.length !== nx) this.feedingColumns = Array.from({ length: nx }, () => [])
+    for (const column of this.feedingColumns) column.length = 0
+    for (const c of this.cells) {
+      const s = c.stalk
+      if (!s || s.contract > closedCrown) continue
+      // Each patch is tangent to its lip so the current turns at the crown.
+      const head = c.nodes[0]
+      s.reach = head.r * 1.5
+      s.flowX = c.x + head.wx + (head.r + s.reach) * c.cos
+      s.flowY = c.y + head.wy + (head.r + s.reach) * c.sin
+      s.pump = (6 + 8 * c.genes.cilia) * (1 - s.contract)
+      const first = Math.floor((s.flowX - s.reach) / dx)
+      const last = Math.min(first + nx - 1, Math.floor((s.flowX + s.reach) / dx))
+      for (let k = first; k <= last; k++) this.feedingColumns[wrap(k, nx)].push(c)
+    }
+  }
+
+  // The fluid grid is wider than a bell's mouth. Resolve the local circulation
+  // for small suspended particles without applying a second shove to swimmers.
+  particleFlow(x, y, out) {
+    this.fluid.sample(x, y, out)
+    const column = this.feedingColumns[wrap(Math.floor(x / this.fluid.dx), this.fluid.nx)]
+    if (!column) return out
+    for (const bell of column) {
+      const jet = bell.stalk
+      const dx = offset(x - jet.flowX, this.width)
+      if (Math.abs(dx) > jet.reach) continue
+      const dy = offset(y - jet.flowY, this.height)
+      if (Math.abs(dy) > jet.reach) continue
+      const u = (dx * bell.cos + dy * bell.sin) / jet.reach
+      const v = (dy * bell.cos - dx * bell.sin) / jet.reach
+      const falloff = 1 - u * u - v * v
+      if (falloff <= 0) continue
+      // A pair of closed eddies: inward across the crown, outward on the
+      // flanks. Both velocity components vanish at the edge of the patch.
+      const strength = jet.pump * falloff
+      const axial = strength * (4 * v * v - falloff)
+      const lateral = -strength * 4 * u * v
+      out.x += axial * bell.cos - lateral * bell.sin
+      out.y += axial * bell.sin + lateral * bell.cos
+    }
+    return out
+  }
   grow(c) {
-    const maturity = 0.63 + 0.37 * Math.min(1, c.age / (c.plan.bear ? 35 : 25))
+    const initial = c.growth
+    const endAge = initial ? initial.age + initial.duration : c.age
+    const maturity = 0.63 + 0.37 * Math.min(1, endAge / (c.plan.bear ? 35 : 25))
     c.length = c.adultLength * maturity
     c.width = c.length * c.breadth
+    if (initial) {
+      const t = smoothFraction((c.age - initial.age) / initial.duration)
+      c.length = initial.length + t * (c.length - initial.length)
+      c.width = initial.width + t * (c.width - initial.width)
+      if (t === 1) c.growth = null
+    }
+  }
+
+  // Give new tissue its actual dimensions before the next contact or drag
+  // solve. The change of body coordinates is not a propulsive stroke.
+  beginGrowth(c, length, width, duration) {
+    c.growth = { age: c.age, length, width, duration }
+    this.grow(c)
+    shapeCell(c, 0)
+    if (c.stalk) {
+      const s = c.stalk, base = c.nodes[SPINE - 1]
+      s.contract = 1
+      c.x = wrap(s.x + (s.length * 0.21 - base.x) * c.cos, this.width)
+      c.y = wrap(s.y + (s.length * 0.21 - base.x) * c.sin, this.height)
+    }
+    updateHull(c)
   }
   addFood(x, y, value, chemistry, detritus = false) {
     if (this.food.length < FOOD_LIMIT)
@@ -765,6 +856,11 @@ class Pond {
       const young = this.spawn(stage.genes, site.x, site.y, 1, stage.lineage, 0, stage.plan, a?.bed)
       if (!young) continue
       young.energy = f.value - cost
+      // Begin inside the same resting shell drawn by both particle renderers.
+      const diameter = 2.2 + 1.3 * Math.sqrt(f.value)
+      if (!young.stalk) young.angle = f.angle
+      this.beginGrowth(young, Math.min(young.length, diameter * 1.16),
+        Math.min(young.width, diameter * 0.87), 2.4)
       area += young.area
       f.value = 0
       f.resting = null
@@ -958,6 +1054,9 @@ class Pond {
       const near = Math.max(0, 1 - distance / (radius + b.bound * 0.4))
       if (!near) continue
       c.crowding += (near * near * b.area) / (radius * radius)
+      // Algae compete for light. Their drift and gliding direction are
+      // independent of the chase and escape responses of swimmers.
+      if (c.plan.glass || c.plan.green) continue
       const facing = -(dx * b.cos + dy * b.sin) / distance
       const risk = b.grip ? 0 : this.appetite(b, c) * near ** 1.45 * (0.64 + 0.37 * facing)
       const tracked = c.bearState?.track === b && this.time < c.bearState.trackUntil
@@ -1132,6 +1231,7 @@ class Pond {
       c.energy -= repair * c.reserve * (TISSUE + 0.14)
     }
     c.grazeIn -= dt
+    if (c.stalk && c.stalk.contract > closedCrown) return
     if (c.grazeIn <= 0 && !c.grip && !c.plan.glass && !c.plan.green && c.energy < c.reserve * 1.15) {
       const interval = 0.12 + this.random() * 0.055
       c.grazeIn = interval
@@ -1265,7 +1365,12 @@ class Pond {
           hb = hits.mealB
         if (ha) this.bite(a, b, ha.i, ha.j, ha.s, ha.t, ha.nx, ha.ny)
         if (hb) this.bite(b, a, hb.j, hb.i, hb.t, hb.s, -hb.nx, -hb.ny)
-        if (h) correct(a, b, h.nx, h.ny, h.ax, h.ay, h.bx, h.by, h.depth * 0.83, this)
+        if (h) {
+          // Resolve a deep squeeze over several steps. A small swimmer wedged
+          // between two large bodies would otherwise bounce between them.
+          const distance = Math.min(h.depth * 0.83, Math.min(a.length, b.length) * 0.1)
+          correct(a, b, h.nx, h.ny, h.ax, h.ay, h.bx, h.by, distance, this)
+        }
       }
     }
   }
@@ -1380,27 +1485,39 @@ class Pond {
       nx = -c.sin,
       ny = c.cos
     const available = c.energy - plan.reserve * TISSUE
-    if (plan.area > freeArea || available < c.reserve * 0.24) {
-      c.splitIn = 0
-      return 0
-    }
+    if (plan.area > freeArea || available < c.reserve * 0.24) return 0
     const base = c.stalk && bedToWorld(c.stalk.bed, c.stalk.localX, c.stalk.localY)
-    const x = base ? base.x + nx * 3 : c.x + nx * c.width * 0.48
-    const y = base ? base.y + ny * 3 : c.y + ny * c.width * 0.48
+    const x = base ? base.x + nx * 3 : c.x
+    const y = base ? base.y + ny * 3 : c.y
     const child = this.spawn(g, x, y, c.generation + 1, c.lineage, 0, plan, c.stalk?.bed)
-    if (!child) {
-      c.splitIn = 0
-      return 0
-    }
+    if (!child) return 0
     child.energy = available * 0.47
     c.energy = available * 0.51
-    c.x = wrap(c.x - nx * c.width * 0.34, this.width)
-    c.y = wrap(c.y - ny * c.width * 0.34, this.height)
-    if (!child.stalk) {
-      child.angle = c.angle + 0.26 * (this.random() - 0.5)
-      updateHull(child)
-    }
     c.splitIn = 0
+    if (child.stalk) {
+      this.beginGrowth(child, child.length * 0.22, child.width * 0.22, 2.4)
+      return child.area
+    }
+
+    // Separate along the furrow that the viewer saw. Ciliates divide across
+    // the middle, flagellates and diatoms separate along their long sides.
+    const longitudinal = c.plan.flag || c.plan.glass
+    const length = c.length * (longitudinal ? 1 : Math.SQRT1_2)
+    const width = c.width * (longitudinal ? 0.5 : Math.SQRT1_2)
+    const radius = Math.sqrt(length * width) / 2
+    const axis = c.membrane?.axis || { x: 1, y: 0 }
+    const dx = c.membrane ? radius * axis.x : longitudinal ? 0 : length / 2
+    const dy = c.membrane ? radius * axis.y : longitudinal ? width / 2 : 0
+    const grains = c.membrane?.grains.map((g) => ({ ...g }))
+    child.angle = c.angle + 0.26 * (this.random() - 0.5)
+    child.gait = c.gait
+    for (const half of [c, child]) {
+      const sign = half === c ? 1 : -1
+      half.x = wrap(x + sign * (c.cos * dx - c.sin * dy), this.width)
+      half.y = wrap(y + sign * (c.sin * dx + c.cos * dy), this.height)
+      if (grains) splitCytoplasm(half.membrane, grains, sign * dx, sign * dy, radius)
+      this.beginGrowth(half, length, width, longitudinal ? 25 : 14)
+    }
     return child.area
   }
 
@@ -1418,6 +1535,7 @@ class Pond {
     this.remnants = this.remnants.filter((c) => c.fade > 0)
     this.fluid.step(dt)
     for (const colony of this.volvox) swimVolvox(colony, this, dt)
+    this.prepareFeedingCurrents()
     this.microbes?.step(this, dt)
     this.driftPlantMatter(dt)
     this.foodClock += dt * (0.82 + 0.3 * Math.sin(this.time * 0.049)) * Math.sqrt(this.conditions.sediment)
@@ -1431,7 +1549,7 @@ class Pond {
           this.positionRestingStage(f)
           continue
         }
-        const v = this.fluid.sample(f.x, f.y, this.scratch)
+        const v = this.particleFlow(f.x, f.y, this.scratch)
         const wiggle = particles === this.silt ? 0.73 / Math.sqrt(f.r + 0.1) : 0.21 / Math.sqrt(f.value + 0.1)
         f.x = wrap(f.x + v.x * dt + (this.random() - 0.5) * wiggle * Math.sqrt(dt), this.width)
         f.y = wrap(f.y + v.y * dt + (this.random() - 0.5) * wiggle * Math.sqrt(dt), this.height)
@@ -1468,6 +1586,9 @@ class Pond {
       } else if (
         !c.ruptured &&
         !c.plan.bear &&
+        !c.plan.worm &&
+        !c.growth &&
+        !c.relaxing &&
         c.energy > c.reserve * 1.07 &&
         c.age > 20 &&
         !c.grip &&
@@ -1476,8 +1597,16 @@ class Pond {
         this.cells.length < 60
       ) {
         c.splitIn += dt
-        if (c.splitIn >= 3) area += this.divide(c, budget - area)
-      } else c.splitIn = Math.max(0, c.splitIn - dt)
+        if (c.splitIn >= divisionTime) {
+          const added = this.divide(c, budget - area)
+          area += added
+          // If the inherited size no longer fits, ease the furrow back out.
+          if (!added) c.relaxing = true
+        }
+      } else if (c.splitIn) {
+        c.splitIn = Math.max(0, c.splitIn - dt)
+        if (!c.splitIn) c.relaxing = false
+      }
     }
     this.cells = this.cells.filter((c) => c.health > 0)
     this.hatchRestingStages(area, budget)
@@ -1526,6 +1655,7 @@ class Pond {
     this.height = h
     for (const f of this.food) if (f.resting?.anchor) this.positionRestingStage(f)
     this.fluid = new Fluid(w, h)
+    this.prepareFeedingCurrents()
     this.microbes?.bind(this)
   }
 }

@@ -447,6 +447,7 @@ function streamCytoplasm(c, dt, R) {
     area[i + 1] = area[i] + a.x * b.y - a.y * b.x
   }
   const separation = 1 - Math.exp(-9 * dt)
+  const newMaterial = c.growth ? smoothFraction((c.age - c.growth.age) / 4) : 1
   for (let i = 0; i < m.grains.length; i++) {
     const g = m.grains[i]
     // Harmonic flow into the locally expanding sectors. A stream function
@@ -504,7 +505,7 @@ function streamCytoplasm(c, dt, R) {
     const x = a.surface.x + (b.surface.x - a.surface.x) * t
     const y = a.surface.y + (b.surface.y - a.surface.y) * t
     // The newly advancing hyaline cap contains fewer visible granules.
-    g.radius = g.size * R
+    g.radius = g.size * R * (1 + ((g.initialScale ?? 1) - 1) * (1 - newMaterial))
     const cap = 0.97 - 0.046 * clamp((a.flux + b.flux) / (R * 1.3), 0, 1)
     const reach = Math.min(radial, 0.965) * (cap - g.radius / Math.max(0.01, Math.hypot(x, y)))
     g.x = x * reach
@@ -542,6 +543,45 @@ function splitPseudopods(ring, activity, dt) {
   }
   const blend = 1 - Math.exp(-dt * 1.9)
   for (const s of ring) s.fork += (s.nextFork - s.fork) * blend
+}
+
+const divisionTime = 3
+function smoothFraction(t) {
+  const u = clamp(t, 0, 1)
+  return u * u * (3 - 2 * u)
+}
+
+// Split along the cell's existing long axis. Hold that direction in the
+// cell's own frame while the two halves round up and the bridge narrows.
+function cleavageAxis(ring) {
+  let xx = 0, xy = 0
+  for (const s of ring) {
+    const r = s.radius ** 4
+    xx += (s.dx * s.dx - s.dy * s.dy) * r
+    xy += 2 * s.dx * s.dy * r
+  }
+  const angle = Math.atan2(xy, xx) / 2
+  return { x: Math.cos(angle), y: Math.sin(angle) }
+}
+
+function splitCytoplasm(m, grains, dx, dy, radius) {
+  m.quiet = 0.9
+  for (const s of m.sectors) {
+    s.radius = s.rounded
+    s.fork = s.sprout = 0
+  }
+  // Carry each inclusion into the half of the cell that contains it.
+  for (let i = 0; i < grains.length; i++) {
+    const g = grains[i]
+    if (g.x * dx + g.y * dy < 0) {
+      m.grains[i].initialScale = 0.05
+    } else {
+      Object.assign(m.grains[i], g, {
+        u: (g.x - dx) / radius, v: (g.y - dy) / radius,
+        initialScale: g.radius / (radius * g.size),
+      })
+    }
+  }
 }
 
 function deformMembrane(c, dt) {
@@ -629,18 +669,30 @@ function deformMembrane(c, dt) {
   for (let i = 0; i < n; i++) area += ring[i].next * ring[(i + 1) % n].next
   const scale = Math.sqrt(m.area / Math.max(0.001, area))
   splitPseudopods(ring, holding ? 0 : activity, dt)
+  const division = smoothFraction(c.splitIn / divisionTime)
+  if (!division) m.axis = null
+  else m.axis ||= cleavageAxis(ring)
+  for (const s of ring) {
+    s.radius = s.next * scale
+    s.contour = s.radius + s.fork
+    if (division) {
+      // Polar boundary of two overlapping discs. The area correction below
+      // conserves the total area as their centres move apart.
+      const along = Math.abs(s.dx * m.axis.x + s.dy * m.axis.y)
+      const shift = 0.996 * division
+      const extent = shift * along + Math.sqrt(1 - shift * shift * (1 - along * along))
+      s.contour += division * (extent - s.contour)
+    }
+  }
   let shapedArea = 0
   for (let i = 0; i < n; i++) {
-    const a = ring[i],
-      b = ring[(i + 1) % n]
-    shapedArea += (a.next * scale + a.fork) * (b.next * scale + b.fork)
+    shapedArea += ring[i].contour * ring[(i + 1) % n].contour
   }
   const areaCorrection = Math.sqrt(m.area / Math.max(0.001, shapedArea))
   place(c.nodes[0], 0, 0, R * 0.34, -1, dt)
   for (let i = 0; i < n; i++) {
     const s = ring[i]
-    s.radius = s.next * scale
-    const radius = R * (s.radius + s.fork) * areaCorrection * (0.29 + 0.71 * Math.sqrt(c.tissue?.[i + 1] ?? 1))
+    const radius = R * s.contour * areaCorrection * (0.29 + 0.71 * Math.sqrt(c.tissue?.[i + 1] ?? 1))
     const cap = Math.min(R * 0.2, radius * 0.32)
     place(s.surface, s.dx * radius, s.dy * radius, cap, 0, dt)
     place(c.nodes[i + 1], s.dx * (radius - cap), s.dy * (radius - cap), cap, 0, dt)
@@ -670,6 +722,7 @@ function shapeCell(c, dt) {
   const step = (L - head - tail) / (SPINE - 1)
   const rigid = p.glass || p.green || p.bell
   const bodyPhase = p.flag ? c.phase + 0.78 * c.age : phase
+  const pinch = p.slipper || p.green ? smoothFraction(c.splitIn / divisionTime) : 0
   const gripping = c.grip?.hunter === c
   const amplitude = p.worm
     ? (0.62 + 0.45 * g.flagellum) * (gripping ? 0.27 : 1)
@@ -701,13 +754,24 @@ function shapeCell(c, dt) {
     if (p.green)
       radius = R * (0.2 * (1 - bulge) + bulge ** 0.4 * (1 - 0.74 * Math.exp(-((u - 0.5) ** 2) * 105)))
     if (p.slipper) y += step * 0.06 * Math.sin(u * Math.PI)
-    const division = 1 - 0.54 * clamp(c.splitIn / 3, 0, 1) * Math.exp(-100 * (u - 0.5) ** 2)
     const neckInfluence = p.bear ? Math.max(0, 1 - u / 0.3) ** 2 : 0
+    let px = x + neckInfluence * (c.bearState?.neckX || 0)
+    let py = y + neckInfluence * (c.bearState?.neckY || 0)
+    if (pinch) {
+      // Two shorter profiles, end to end, still joined at the middle joint.
+      const axis = 1 - 2 * u
+      const cap = (axis > 0 ? head : tail) * Math.SQRT1_2
+      const shoulder = Math.sin(Math.PI * Math.abs(axis)) ** 0.66
+      const section = Math.max(Math.abs(axis) === 1 ? cap : R * 0.055, R * Math.SQRT1_2 * shoulder)
+      px += pinch * (axis * (L * Math.SQRT1_2 - cap) - px)
+      py *= 1 - 0.87 * pinch
+      radius += pinch * (section - radius)
+    }
     place(
       c.nodes[i],
-      x + neckInfluence * (c.bearState?.neckX || 0),
-      y + neckInfluence * (c.bearState?.neckY || 0),
-      Math.max(0.4, radius * division),
+      px,
+      py,
+      Math.max(0.4, radius),
       i - 1,
       dt,
     )
@@ -740,6 +804,29 @@ function shapeCell(c, dt) {
   }
 }
 
+// The two ends of a gliding diatom can take turns leading. Each cell runs
+// its own clock so one reversal cannot reroll the rest of the drop.
+function glideDrive(c, dt) {
+  if (!c.glide) {
+    const random = randomStream(c.pattern ^ 0xd1a70)
+    c.glide = { random, drive: 1, direction: 1, resting: false, remaining: 0.3 + 11 * random() }
+  }
+  const state = c.glide
+  state.remaining -= dt
+  if (state.remaining <= 0) {
+    if (state.resting) {
+      if (state.random() < 0.68) state.direction *= -1
+      state.remaining = 3 + 14 * state.random()
+    } else {
+      state.remaining = 0.6 + 2.5 * state.random() ** 2
+    }
+    state.resting = !state.resting
+  }
+  const target = state.resting ? 0 : state.direction
+  state.drive += (target - state.drive) * (1 - Math.exp(-dt * 8))
+  return state.drive
+}
+
 // Resistive-force approximation. Sum anisotropic drag along the deforming
 // body and flagellum. Solve the 3×3 force/torque balance for planar swimming.
 function swim(c, fluid, effort, dt) {
@@ -756,6 +843,7 @@ function swim(c, fluid, effort, dt) {
   const flow = c.flowSample,
     p = c.plan
   const stroke = p.slipper ? (23 + 32 * c.genes.cilia) * effort : 0
+  const glide = p.glass ? glideDrive(c, dt) * (4 + 4 * c.genes.cilia) * effort : 0
   function element(x, y, vx, vy, tx, ty, weight, slipX, slipY, anchored, anisotropy = 1.85, tz = 0, vz = 0) {
     const wx = c.x + x * c.cos - y * c.sin,
       wy = c.y + x * c.sin + y * c.cos
@@ -809,7 +897,7 @@ function swim(c, fluid, effort, dt) {
         const grip = p.glass ? 0.82 : 0
         const slip =
           -stroke * (1 - side * c.steer * 0.92) -
-          (p.glass ? grip * (4 + 4 * c.genes.cilia) * effort * (1 - side * c.steer * 0.68) : 0)
+          glide * grip * (1 - side * c.steer * 0.68)
         element(
           x,
           y + side * radius * 0.72,

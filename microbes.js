@@ -151,7 +151,7 @@ class MicrobialWater {
         b.run = 0.16 - Math.log(Math.max(0.0001, r())) * 0.76
       }
       b.angle += ((r() - r()) * 0.87 * rootDt) / b.aspect
-      const v = this.fluid.sample(b.x, b.y, this.flow)
+      const v = pond.particleFlow(b.x, b.y, this.flow)
       const brownian = (rootDt * 0.87) / Math.sqrt(0.15 + b.base)
       b.x = wrap(
         b.x + (v.x + Math.cos(b.angle) * b.speed * b.motility) * dt + (r() - r()) * brownian,

@@ -20,9 +20,15 @@ class SlideQueue {
     this.darkfield = value
     const ready = this.alternate?.field
     this.alternate = null
-    // Preserve the settled ponds, but retire their previous exposures. A late
-    // worker reply will no longer belong to any slide in the queue.
+    // The next drop may already have both exposures. Swap their roles, even
+    // if the worker is still finishing the new lighting.
     this.slides = this.slides.map((slide) => {
+      if (slide.opposite) {
+        const other = slide.opposite
+        slide.opposite = null
+        other.opposite = slide
+        return other
+      }
       releaseField(slide.field)
       return { ...slide, id: ++this.sequence, field: null }
     })
@@ -30,14 +36,17 @@ class SlideQueue {
     return ready
   }
 
-  prepareAlternate(pond) {
+  prepareAlternate(pond, prepared) {
     releaseField(this.alternate?.field)
-    this.alternate = { id: ++this.sequence, pond }
+    this.alternate = prepared || { id: ++this.sequence, pond }
     this.schedule()
   }
 
   configure(view, width, height, gpu, first, tardigrade) {
-    for (const slide of this.slides) releaseField(slide.field)
+    for (const slide of this.slides) {
+      releaseField(slide.field)
+      releaseField(slide.opposite?.field)
+    }
     this.slides.length = 0
     this.view = view
     this.width = width
@@ -58,26 +67,44 @@ class SlideQueue {
 
   advance() {
     const deadline = performance.now() + 4
-    // Keep two untouched drops ahead, including while the visitor is watching
-    // the wipe. The initial slide can use the live renderer immediately.
-    const capacity = this.first ? 3 : 2
+    // At launch the worker can expose a spare while the main thread settles
+    // the first drop. Start settling the two spares once that drop is visible.
+    const capacity = 2
     if (this.slides.length < capacity) {
       const direct = this.first && !this.slides.length
       const seed = crypto.getRandomValues(new Uint32Array(1))[0]
       const pond = new Pond(this.view.width, this.view.height, seed, { tardigrade: this.tardigrade })
       this.slides.push({ id: ++this.sequence, pond, steps: Math.round(4 / stepTime), direct })
     }
-    if (!this.rendering) {
+    const canBake = !this.first || this.workerAvailable
+    if (!this.rendering && canBake) {
+      const next = this.slides[0]
       const unpainted = this.slides.find((slide) => !slide.direct && !slide.field)
       if (unpainted) this.startField(unpainted)
-      // Once both spares are ready, the idle worker can take the cost of
-      // switching illumination off the input path for this slide, too.
-      else if (this.worker && this.alternate && !this.alternate.field) this.startField(this.alternate)
+      // Prepare the other illumination for this drop, then only for the
+      // very next one. Switching light followed by a wipe can reuse both.
+      else if (this.worker && this.alternate && !this.alternate.field)
+        this.startField(this.alternate, !this.darkfield)
+      else if (this.worker && this.alternate?.field && next?.field && !next.steps && !next.opposite) {
+        next.opposite = { id: ++this.sequence, pond: next.pond, steps: 0 }
+        this.startField(next.opposite, !this.darkfield)
+      }
     }
-    if (this.passes) {
+    const warming = this.slides.find((slide) => slide.steps)
+    if (warming) {
+      do {
+        warming.pond.step(stepTime)
+        warming.steps--
+      } while (warming.steps && performance.now() < deadline)
+    }
+    if (this.passes && performance.now() < deadline) {
       try {
-        const pass = this.passes.next()
-        if (pass.done) this.finishField(pass.value)
+        // A pass may be just one tiny piece of algae. Spend the remainder
+        // of this slice on more pieces instead of one timer per fragment.
+        do {
+          const pass = this.passes.next()
+          if (pass.done) this.finishField(pass.value)
+        } while (this.passes && performance.now() < deadline)
       } catch {
         // If a second graphics surface is unavailable, the visible renderer
         // can still present this drop at its normal quality.
@@ -85,31 +112,17 @@ class SlideQueue {
         this.rendering = this.passes = null
       }
     }
-    // At startup the first spare settles alongside the first visible drop.
-    const warming = this.first
-      ? this.slides.slice(0, 2).filter((slide) => slide.steps)
-      : this.slides.filter((slide) => slide.steps).slice(0, 1)
-    if (warming.length) {
-      do {
-        for (const slide of warming) {
-          if (slide.steps) {
-            slide.pond.step(stepTime)
-            slide.steps--
-          }
-        }
-      } while (warming.some((slide) => slide.steps) && performance.now() < deadline)
-    }
     this.onReady()
     if (
       this.slides.length < capacity ||
-      warming.length ||
+      warming ||
       this.passes ||
-      (!this.rendering && this.slides.some((slide) => !slide.direct && !slide.field))
+      (!this.rendering && canBake && this.slides.some((slide) => !slide.direct && !slide.field))
     )
       this.schedule()
   }
 
-  startField(slide) {
+  startField(slide, darkfield = this.darkfield) {
     this.rendering = slide
     const { seed, width, height, beds, conditions } = slide.pond
     const work = {
@@ -119,7 +132,7 @@ class SlideQueue {
       width: this.width,
       height: this.height,
       gpu: this.gpu,
-      darkfield: slide === this.alternate ? !this.darkfield : this.darkfield,
+      darkfield,
     }
     if (this.workerAvailable) {
       try {
@@ -148,6 +161,7 @@ class SlideQueue {
         return
       } catch {
         this.useLocalBaker()
+        if (!this.slides.includes(slide)) return
       }
     }
     this.rendering = slide
@@ -157,12 +171,16 @@ class SlideQueue {
 
   useLocalBaker() {
     this.worker?.terminate()
+    const first = this.slides[0]
+    if (first && first.opposite === this.rendering) first.opposite = null
     this.worker = this.rendering = null
     this.workerAvailable = false
   }
 
   finishField(field) {
-    if (this.slides.includes(this.rendering) || this.rendering === this.alternate) this.rendering.field = field
+    const slide = this.rendering
+    if (this.slides.includes(slide) || slide === this.alternate || slide === this.slides[0]?.opposite)
+      slide.field = field
     else releaseField(field)
     this.rendering = this.passes = null
   }

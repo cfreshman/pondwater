@@ -149,19 +149,62 @@ test('switching illumination keeps the settled ponds and discards stale exposure
   assert.equal(slide.pond.ticks, 120)
 })
 
-test('the idle worker prepares the opposite light only for the current slide', () => {
+test('the first drop gets its full warm-up before any spare takes a simulation step', () => {
+  const { queue, drain } = queueHarness()
+  const view = { left: 0, top: 0, width: 900, height: 600 }
+  let first
+  queue.onReady = () => {
+    if (first || queue.slides[0]?.steps) return
+    first = queue.take()
+    assert.equal(first.pond.ticks, 120)
+    assert(queue.slides.every((s) => s.pond.ticks === 0))
+  }
+  queue.configure(view, 900, 600, true, true, false)
+  drain()
+  assert(first)
+  assert(queue.slides.every((s) => s.pond.ticks === 120))
+})
+
+test('the idle worker prioritizes the current slide, then exposes only the next one in both lights', () => {
   const { queue, configure, drain, finish, requests } = queueHarness()
   configure(400)
   queue.prepareAlternate(queue.slides[0].pond)
-  finish()
+  const bright = finish()
   finish()
   assert.equal(requests[0].work.darkfield, true)
   queue.prepareAlternate(queue.slides[1].pond)
   assert(finish().closed)
   assert.equal(requests[0].work.sample.seed, queue.slides[1].pond.seed)
   const alternate = finish()
+  assert.equal(requests[0].work.sample.seed, queue.slides[0].pond.seed)
+  assert.equal(requests[0].work.darkfield, true)
+  const dark = finish()
   drain()
   assert.equal(requests.length, 0)
   assert.equal(queue.setDarkfield(true), alternate)
   assert(!alternate.closed)
+  const next = queue.take()
+  assert.equal(next.field, dark)
+  queue.prepareAlternate(next.pond, next.opposite)
+  assert.equal(queue.setDarkfield(false), bright)
+  assert(!bright.closed)
+})
+
+test('switching during a pending exposure keeps both images valid and releases both on resize', () => {
+  const { queue, configure, finish, requests } = queueHarness()
+  configure(400)
+  queue.prepareAlternate(queue.slides[0].pond)
+  const first = finish()
+  finish()
+  finish()
+  const pending = requests[0].work.id
+  queue.setDarkfield(true)
+  assert.equal(queue.slides[0].id, pending)
+  assert.equal(queue.take(), null)
+  const next = finish()
+  assert.equal(queue.slides[0].field, next)
+  queue.setDarkfield(false)
+  assert.equal(queue.slides[0].field, first)
+  configure(700)
+  assert(first.closed && next.closed)
 })

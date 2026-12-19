@@ -1214,6 +1214,15 @@ function paintGoldenSection(ink, c, w, h) {
 }
 
 // Paint recognisable anatomy on the solved spine when WebGL is unavailable.
+// Water collects slowly and is expelled quickly. The two clear chambers
+// pulse out of phase, independently of the swimming stroke.
+function vacuoleRadius(c, pole) {
+  const cycle = 5.5 + 4.5 * c.genes.markings
+  const t = wrap(c.age / cycle + c.phase / TAU + pole * 0.5, 1)
+  const fill = t < 0.94 ? Math.cbrt(t / 0.94) : (1 - t) / 0.06
+  return 0.15 + 0.92 * fill
+}
+
 function drawAnatomy2D(ctx, c, darkfield) {
   if (c.membrane) return
   const L = c.length,
@@ -1290,8 +1299,21 @@ function drawAnatomy2D(ctx, c, darkfield) {
     const section = flagellateSection(c)
     ctx.drawImage(darkfield ? darkArtwork(section, section.width / L, 'cell') : section, -0.51 * L, -0.53 * W, 1.02 * L, 1.06 * W)
   } else if (c.plan.slipper) {
-    body(0.54, -0.07 * side, 0.16, 0.12, 'rgba(126,127,102,.42)', -0.13)
-    for (const u of [0.19, 0.78]) body(u, 0.035 * side, 0.055, 0.09, 'rgba(231,239,222,.58)', 0, true)
+    const division = smoothFraction(c.splitIn / divisionTime)
+    const parts = division > 0 ? [0, 1] : [0]
+    for (const half of parts) {
+      ctx.save()
+      const scale = 1 - 0.3 * division
+      const shift = (half ? 0.25 : -0.25) * division
+      ctx.globalAlpha *= half ? division : 1
+      body(0.54 + shift, -0.07 * side, 0.16 * scale, 0.12 * scale, 'rgba(126,127,102,.42)', -0.13)
+      for (let pole = 0; pole < 2; pole++) {
+        const r = vacuoleRadius(c, pole) * scale
+        const u = 0.5 + ((pole ? 0.78 : 0.19) - 0.5) * (1 - 0.5 * division) + shift
+        body(u, 0.035 * side, 0.055 * r, 0.09 * r, 'rgba(231,239,222,.58)', 0, true)
+      }
+      ctx.restore()
+    }
     canal(
       [
         [0.15, 0.3 * side],

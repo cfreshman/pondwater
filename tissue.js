@@ -39,8 +39,8 @@ uniform int pieces;
 uniform vec4 anatomy, life;
 uniform vec4 feedingSite;
 uniform vec4 cytoplasm[${CYTOPLASM_GRAINS}];
-uniform vec2 current;
-uniform float markings, golden;
+uniform vec2 current, vacuoleScale;
+uniform float markings, golden, division;
 uniform bool darkfield;
 const float CILIATE=0., DIATOM=1., DESMID=2., AMOEBA=3., WORM=4., BEAR=5., FLAGELLATE=6., BELL=7.;
 ${opticalNoise}
@@ -164,6 +164,15 @@ void main(){
     }
     float join=anatomy.w==WORM ? 0. : max(blend-abs(d-dist),0.)/blend;
     d=min(d,dist)-join*join*blend*.25;
+  }
+  if(division>0. && (anatomy.w==FLAGELLATE || anatomy.w==DIATOM)){
+    // The seam grows from the flagellated end, or closes symmetrically
+    // along the length of the two silica valves.
+    vec2 plane=material/max(.00001,weights);
+    float along=plane.x/anatomy.x;
+    float front=anatomy.w==FLAGELLATE ? 1.-along : abs(along-.5)*2.;
+    float gap=min(division*.58,(division*1.08-front)*anatomy.x);
+    d=max(d,gap-abs(plane.y));
   }
   // One continuous membrane covers the root and the unpigmented filament.
   float filament=0.;
@@ -318,9 +327,19 @@ void main(){
   }else if(anatomy.w==CILIATE){
     float groove=(p.y-side*(.29-.73*(p.x-.17)))*anatomy.y;
     float oral=exp(-groove*groove*.52)*smoothstep(.08,.17,axial)*(1.-smoothstep(.39,.53,axial));
-    float vacuoles=organ(p,vec2(.17,-side*.035),vec2(.060,.112))+
-      organ(p,vec2(.79,side*.055),vec2(.072,.122));
+    float vacuoles=organ(p,vec2(.17,-side*.035),vec2(.060,.112)*vacuoleScale.x)+
+      organ(p,vec2(.79,side*.055),vec2(.072,.122)*vacuoleScale.y);
     float nucleus=organ(q+vec2(0.,.053*sin(axial*12.)),vec2(.53,-side*.073),vec2(.166,.13));
+    if(division>0.){
+      float split=smoothstep(.08,.94,division);
+      vec2 halfCell=vec2(fract(axial*2.),p.y*1.414);
+      vec2 centre=vec2(.53,-side*.073);
+      float copies=organ(halfCell+tissueWarp*vec2(.08,.14),centre,vec2(.166,.13));
+      nucleus=mix(nucleus,copies,split);
+      float chambers=organ(halfCell,vec2(.17,-side*.035),vec2(.060,.112)*vacuoleScale.x)+
+        organ(halfCell,vec2(.79,side*.055),vec2(.072,.122)*vacuoleScale.y);
+      vacuoles=mix(vacuoles,chambers,split);
+    }
     float endoplasm=smoothstep(.26,.78,.62*slow+.38*fine)*gut;
     // The pellicle carries rows of basal bodies toward the oral groove.
     float rows=pow(.5+.5*cos(uv.y*2.65+.55*sin(axial*8.+markings)),5.);
@@ -553,6 +572,8 @@ class Tissue extends SlideOptics {
       'feedingSite',
       'cytoplasm[0]',
       'current',
+      'vacuoleScale',
+      'division',
       'visibility',
       'markings',
       'golden',
@@ -630,6 +651,8 @@ class Tissue extends SlideOptics {
         gl.uniform1f(u.visibility, c.fade ?? 1)
         gl.uniform4f(u.anatomy, c.length, c.width, c.genes.light, tissueTypes[c.genes.form])
         gl.uniform1f(u.markings, c.genes.markings)
+        gl.uniform1f(u.division, smoothFraction(c.splitIn / divisionTime))
+        if (c.plan.slipper) gl.uniform2f(u.vacuoleScale, vacuoleRadius(c, 0), vacuoleRadius(c, 1))
         if (c.plan.flag) gl.uniform1f(u.golden, c.plan.golden)
         if (c.membrane) {
           for (let i = 0; i < c.membrane.grains.length; i++) {
